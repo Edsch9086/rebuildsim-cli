@@ -1,6 +1,7 @@
 # REBUILD Simulator — technical survey
 
-Surveyed build: `b654373` (title bar says vb654373), November 2026.
+Surveyed build: `b654373` (title bar says vb654373), November 2026;
+re-verified December 2026.
 Assets served from `https://rebuildsim.com/`: `index.html`, `guard.js`, `index.js`
 (250 KB Emscripten glue), `index.wasm` (2.45 MB).
 
@@ -31,6 +32,8 @@ The binary protocol is custom, not JSON. Packet types observed:
 | `0x06` | S→C | ~306+ (300 + name bytes) | room state: code, host, seats, names, teams, robots, spawns |
 | `0x13` | S→C | 90–175 | room info / join result |
 | `0x07` | C→S | 14 | seat/robot/spawn selection (join) |
+| `0x09` | C→S | 5 | room action: seat move / bench |
+| `0x14` | C↔S | 97/130 | chat: text (C→S), name + text + tail (S→C) |
 | `0x40` | C→S | 12 | input frame (see below) |
 | `0x41` | S→C | 154–340 | match/room state, match clock, settings |
 | `0x42` | S→C | 1161 | **fuel state** snapshot, 48 records/chunk |
@@ -74,18 +77,21 @@ We ran the real `index.js` + `index.wasm` in Node with:
 - a no-op WebGL2 context (Proxy with plausible `getParameter` results and
   stub `create*`/`get*` methods),
 - Node's global `WebSocket` and `fetch`,
-- a 60 Hz `requestAnimationFrame` driver.
+- a ~60 Hz `requestAnimationFrame` driver. The game's fixed simulation/input
+  tick is **120 Hz** (two ticks per frame); the 0x40 input stream measures
+  ~121 Hz.
 
 Result: the game boots, reaches the title screen, connects to the live server,
-creates/joins rooms, starts matches, and simulates at ~59 fps. No Chromium,
-no Playwright, no GPU, no WebGL pixels.
+creates/joins rooms, starts matches, and simulates at 120 Hz with a ~60 Hz
+render loop. No Chromium, no Playwright, no GPU, no WebGL pixels.
 
 Measured on this machine (Node 26, 1280×720 canvas, no-op GL, one match):
 
 - user CPU: **3.83 s over 20 s** ≈ 19% of one core;
 - max RSS: **~180 MB** (26 MB wasm linear memory + V8/Node overhead);
-- 456 fuel + player state + match packets at 60 fps, one bot. Six bots and
-  4,300 fuel have not been measured; treat these as lower bounds.
+- 456 fuel + player state + match packets at a ~60 Hz render loop (120 Hz sim),
+  one bot. Six bots and 4,300 fuel have not been measured; treat these as lower
+  bounds.
 
 The game's anti-automation checks (`rb_automation_signs`) look at
 `navigator.webdriver`, headless UA/brands, and a software WebGL renderer. The
@@ -152,7 +158,7 @@ hopper rose 8→51, and a spectator from match start saw 388 fuel positions move
 The engine emits `fuel_count`, `fuel_ok`, `fuel_source`, and all `count` records
 (with `present`), and merges the packet's velocities/flags in JSON mode.
 For 4,000+ fuel the JSON state is large, so the engine has an opt-in `--binary`
-framing: packed 7-byte fuel records (plus a `RSB1` header) immediately before the
+framing: packed 7-byte output records (plus a `RSB1` header) immediately before the
 JSON state, and the Rust `Engine` reattaches them. Binary records carry only
 `present/x/y/z`; `vx/vy/vz/count/flags` are JSON-mode only.
 
@@ -207,7 +213,9 @@ failure mode. A `stale` fallback reuses the last pose for up to 2 s and sets
 rejected with exit 8 because name-keyed identity cannot distinguish it.
 
 Alliance is decoded from the `0x06` room state. Player records appear in seat
-order with the signature `01 <team> <robot-id u16> 02 00 00 <name-len> <name...>`;
+order with the signature
+`01 <team> <robot-id u16> <class> 00 00 <name-len> <name...>`; the class byte is
+2 for the default 359 and 0 for 4414, so do not require 2.
 `<team>` is 0 for red and 1 for blue, and the robot id is 359 (`67 01`) for the
 default robot. The client displays at most 10 characters and the engine rejects
 longer names before joining; use 1-10 ASCII characters. Seats, team sides,
@@ -219,13 +227,15 @@ and seat 3 blue, and the fourth browser client rendered as the blue "YOU" robot.
 the first-sight spawn-x heuristic remains only as a fallback when no `0x06` has
 arrived. `is_me` is exact by username. A duplicate of **our own** name is a fatal
 identity error (exit 8); duplicates among other players are collapsed into one
-name-keyed robot and are best avoided. Coordinates are global field coordinates. The engine reports positions,
-headings, and velocities in the
-**driver/alliance frame by default**: for blue it rotates everything by 180
-degrees, so red and blue bots receive identical coordinates and `Input.y=1`
-drives toward the opponent on both sides. A bot should not need to know its
-alliance. `--field-frame` returns raw global coordinates, and
-`field_to_driver()`/`alliance_heading()` are only for that mode.
+name-keyed robot and are best avoided.
+
+Coordinates are global field coordinates. The engine reports positions,
+headings, and velocities in the **driver/alliance frame by default**: for blue
+it rotates everything by 180 degrees, so red and blue bots receive identical
+coordinates and `Input.y=1` drives toward the opponent on both sides. A bot
+should not need to know its alliance. `--field-frame` returns raw global
+coordinates, and `field_to_driver()`/`alliance_heading()` are only for that
+mode.
 
 Robot linear/angular velocities are finite differences of the predicted pose
 (~48 Hz). A 10–30 Hz state rate is enough; velocities are held across unchanged
@@ -343,7 +353,9 @@ The headless engine drives the game with synthetic DOM events:
   Occupied and compacted targets are logged and are not fatal.
 - A `referee` request by a non-host is denied and the bot stays unready;
   `spectator` is available to hosts and joiners and stays unready.
-- Room chat is `0x14`. The client sends `14` + a 96-byte NUL-padded UTF-8 field;
+- Room chat UI: `CHAT` tab `(1150, 188)`, input `(900, 620)`, `SEND`
+  `(1217, 620)`. Room chat is `0x14`. The client sends `14` + a 96-byte
+  NUL-padded UTF-8 field;
   the server broadcasts `14` + a 24-byte sender name + the 96-byte text + a
   9-byte tail (130 bytes). Join notices have an empty name, the text
   `<name> arrived`, and tail marker `03`. The engine emits these as `chat`
@@ -383,7 +395,7 @@ robots range 0–115; modded robots up to 600.
 ```
 ┌──────────────┐   JSON/binary over stdio or UDS   ┌──────────────────────────┐
 │ Rust CLI     │ <───────────────────────────────> │ Node + index.js + wasm   │
-│ bot logic    │   state @ 30–60 Hz / input cmds   │ no-op GL, real netcode   │
+│ bot logic    │  state @ emit_hz (1–60) / input  │ no-op GL, real netcode   │
 └──────────────┘                                   └──────────────────────────┘
 ```
 
@@ -427,11 +439,10 @@ debugging oracle.
   server this counts against the per-IP limit.
 - Six bots = six Node processes (~1 GB RSS, ~1 core total). Acceptable on a
   small server, not on a laptop with other work.
-- The public server has a **per-IP connection limit** and rate limiting. In our
-  test a browser host + one headless engine worked, but a second headless engine
-  from the same IP was closed with code 1006 before it could join. Six bots on
-  one public IP is therefore not reliable. Use the team lead's **local server**
-  (or separate egress IPs) for six-bot tests; the engine has `--server`.
+- The public server has a **per-IP connection limit** and rate limiting. Recent
+  tests have run a host engine + joiner engine from one IP, but six bots on one
+  public IP are still unreliable. Use the team lead's **local server** (or
+  separate egress IPs) for six-bot tests; the engine has `--server`.
 - Rooms also expire after ~10 minutes if nobody else joins.
 - For ML self-play, run **offline/singleplayer** matches and step the wasm
   simulation faster than real-time. The engine already runs without a server;
@@ -476,16 +487,16 @@ visible anti-automation check. Treat this as a community service:
 | Pure Rust physics reimplementation | months, not recommended |
 
 The networking, lobby automation, fuel, scores/substages, gamepad actions,
-predicted pose, seat decoding, and 4-bot identity/frame normalization are solved;
-blue keyboard movement is observed, and the blue gamepad seat is still pending. The
-remaining work is **six-bot validation on the local server** and **version
-drift** (memory signatures/protocol after a game update); the build pin now
-fails fast when the live `BUILD` differs.
+predicted pose, seat decoding, slot selection, chat, and 4-bot identity/frame
+normalization are solved; blue keyboard movement is observed, and the blue
+gamepad seat is still pending. The remaining work is **six-bot validation on the
+local server** and **version drift** (memory signatures/protocol after a game
+update); the build pin now fails fast when the live `BUILD` differs.
 
 ## 11. Recommended next steps
 
 1. Stabilize the current engine API (JSON lines): `join`, `ready`, `start`,
-   `state`, `input`, `leave`; keep `me`/`is_me` authoritative.
+   `state`, `input`, `slot`, `chat`, `leave`; keep `me`/`is_me` authoritative.
 2. Run a six-bot private match **on the local server** (the public per-IP limit
    blocks six Node clients from one address) and repeat the 4-bot checks:
    `is_me`, the `0x06` seat alliance, and frame normalization. The 4-bot seat,
@@ -582,9 +593,9 @@ not hard-fail on blue movement.
 
 ### Alliance-normalized blue frame
 
-A second headless engine cannot be added from the same IP under the public
-per-IP limit, so the transform is tested directly with `engine/frame_test.cjs`,
-and real blue input is exercised by the browser client in the 4-client test:
+Six engines from one public IP are unreliable under the per-IP limit, so the
+transform is tested directly with `engine/frame_test.cjs`, and real blue input is
+exercised by the browser client in the 4-client test:
 
 ```
 ALLIANCE {"before":{"x":4.6736,"y":-3.4001,"frame":"alliance","alliance":"blue",

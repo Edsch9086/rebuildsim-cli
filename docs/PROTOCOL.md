@@ -57,11 +57,13 @@ teams, robot ids, and spawn selections. Player records appear in **seat order**
 and have this signature:
 
 ```
-01 <team> <robot-id u16> 02 00 00 <name-len> <name...>
+01 <team> <robot-id u16> <class> 00 00 <name-len> <name...>
 ```
 
 `<team>` is `0` for red and `1` for blue. `<robot-id>` is the robot/team id
 (`67 01` = 359 in the default robot; it changes when another robot is selected).
+`<class>` is a small robot variant/class byte (2 for the default 359, 0 for
+4414); do not require 2.
 After the name, the record has padding, a 4-byte value, a 4-byte field ending
 in `ff ff`, and a ready byte (`0` = not ready, `1` = ready). The field's leading
 bytes vary by seat/alliance (`00 80 ff ff`, `00 00 ff ff`, or `ff ff ff ff`),
@@ -110,8 +112,9 @@ The **last byte** is the action bitfield. Observed in teleop:
 | outtake (LB/RB) | 3 | `0x3c` |
 
 `0x34` is the in-match neutral value; `0x30` appears during the countdown.
-A/B/X/Y do not change the packet. The client also sends `0x44` pings and receives
-`0x45` echoes.
+The client sends one `0x40` per **120 Hz** simulation tick (measured ~121 Hz in a
+live match); `tick` increments each tick. A/B/X/Y do not change the packet. The
+client also sends `0x44` pings at about 1 Hz and receives `0x45` echoes.
 
 The engine's virtual standard gamepad maps `x`→axes[0], `y`→-axes[1],
 `rotate`→axes[2], intake→buttons[6], shoot→buttons[7], outtake→buttons[4]
@@ -260,6 +263,22 @@ S→C  14 <24-byte name> <96-byte text> <9-byte tail>   // 130 bytes
 - Only messages sent after the client joins are delivered; the client does not
   request history.
 
+### 1.10 Room actions (`0x09`)
+
+The watching/bench self-move was observed as:
+
+```
+C→S  09 01 00 00 ff
+     ^^ ^^ ^^^^^ ^^
+     |  |  target? flags?
+     |  seat index
+     type
+```
+
+The server records it as `room_action` `action: "bench"`, `by: "self"`. Player
+seat moves use `0x09` too (`action: "seat_move"`); the full target encoding is
+not decoded. The engine drives the room UI rather than synthesizing this packet.
+
 ## 2. Wasm memory map
 
 Addresses are examples from one run; heap layout shifts between runs. Use
@@ -267,11 +286,13 @@ signature scanning, not fixed addresses.
 
 ### 2.1 Fuel array
 
-- `total` records × 7 bytes, ID-ordered. `total` comes from the `0x42` packet
-  header (1..~4300).
-- Found at `0x56ff37`, `0x570f23`, `0x570487`, etc. The base moves with heap
-  layout, and may move when the fuel count changes.
-- Record:
+- `total` comes from the `0x42` packet header (1..~4300). There are two
+  ID-ordered arrays with `total` records each.
+- The 7-byte start/presence table has been found at `0x56ff37`, `0x570f23`,
+  `0x570487`, etc. The base moves with heap layout and may move when the fuel
+  count changes.
+- The 6-byte live array was verified at `0x5bd210` in build `b654373`; scan for
+  it rather than hardcoding the address.
 
 Live simulation array (preferred; 6 bytes per record):
 
@@ -328,7 +349,9 @@ u16 z             // bottom; add ~0.045 m for centre
 +0x3f  f32 turret heading (radians)
 +0x43  f32 z (chassis height; near 0)
 +0x47  f32 small (also near 0)
-...
++0x4b  u32 hopper fuel
++0x4f  f32 shot timer
++0x56  u8  flags; bit 6 = intake active
 +0x57  f32 1.0
 ```
 
@@ -432,8 +455,8 @@ for the headless engine.
   - `READY` (526..766); center `(646, 688)`
   - `SETTINGS` (777..1017)
   - `START MATCH` (1028..1268); center `(1150, 688)`
-- Start-with-unready dialog: `START ANYWAY` at `(640, 372)` in 800px layout;
-  check the current screenshot before clicking.
+- Start-with-unready dialog: `START ANYWAY` at `(640, 372)` at 1280×720; verify
+  the current screenshot if the layout changes.
 - Player cards: red `redC`/`red0` `(100, 272)`, `red1` `(100, 332)`, `red2`
   `(100, 392)`, `redHP` `(100, 452)`; blue uses x≈535. Click your own card to
   select it; the room then reveals `WATCHING <n>` below `SIDELINE`.
@@ -445,10 +468,13 @@ for the headless engine.
 - Room seats compact toward the front of each team. A request for a higher empty
   row (for example `red2` with fewer than two red teammates ahead) can resolve
   to a lower row; the engine logs that as unavailable/compacted and continues.
+- Room chat: click the `CHAT` tab `(1150, 188)`, click the input `(900, 620)`,
+  type, then press Enter or click `SEND` `(1217, 620)`. Chat is `0x14`; see §1.9.
 
 ### Text API exports
 
-The wasm exports only a few `rb_*` functions:
+UI/text-related wasm exports observed (there are many other `rb_*` exports for
+video, replays, HTTP, and push):
 
 ```
 rb_set_clipboard(str)

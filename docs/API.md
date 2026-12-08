@@ -25,11 +25,12 @@ while let Some(state) = engine.next_state()? {
 }
 ```
 
-`Engine` also provides `EngineEvent::Chat`, `send_chat()`, `next_event_timeout`,
-`next_state_timeout`, and
-`next_state_or_event_timeout` (returns `NextState::State` or
-`NextState::Event`). Use the timeout variants for bounded waits and the
-event-aware variant if you need to observe `Error`, `Ws`, or `Room` events.
+`Engine` also provides `Engine::send_chat`, the `EngineEvent::Chat` event,
+`next_event_timeout`, `next_state_timeout`, and `next_state_or_event_timeout`
+(returns `NextState::State` or `NextState::Event`). Use the timeout variants for
+bounded waits and the event-aware variant if you need to observe `Error`, `Ws`,
+`Room`, or `Chat` events.
+
 `next_state()` is the simple blocking helper; it intentionally drops non-state
 events and can block indefinitely if the engine stays alive but silent. The
 background reader prevents stdout parsing from blocking the caller, but only the
@@ -315,6 +316,7 @@ CLI → engine:
 {"type":"leave"}
 {"type":"quit"}
 {"type":"ping"}
+{"type":"chat","text":"hello"}
 {"type":"dump06","path":"/tmp/room06.bin"}
 ```
 
@@ -339,8 +341,8 @@ seat/robot packet with the new id. The room's `0x06` record then reports the
 robot id and its variant class byte; the engine reads the matching robot
 definition (capacity at record offset `+0x34`) and re-readies the seat. The game
 uses its default variant for an id: `--robot 2910` selects 2910 V2 (capacity 50).
-The join UI itself is retried up to 12 times for the name/room-code entry, so a
-slow first paint does not strand the bot.
+The join UI itself is retried (name entry up to 4 times, room-code join up to 6
+times), so a slow first paint does not strand the bot.
 
 ## Slot selection
 
@@ -380,8 +382,8 @@ The engine emits each received message as:
 
 - `name` is empty for room/system notices (`system: true`); join notices use
   `kind: 3`, ordinary player chat uses `kind: 0`.
-- The engine only emits messages received after joining; it does not fetch room
-  chat history.
+- The engine only emits messages received after the client enters the room; it
+  does not fetch chat history.
 - Write from Rust with `engine.send_chat("hello")`, or send
   `{"type":"chat","text":"hello"}` on engine stdin. The message is queued until
   the room socket is joined, then sent as `0x14` plus a 96-byte NUL-padded UTF-8
@@ -415,10 +417,13 @@ The CLI adds several watchdogs on top of the engine:
   arrives within 15 s of match start), the engine emits `match_clock_stalled`;
   the CLI exits `5` immediately (or via the state timeout if states simply
   stop). A stale positive teleop clock from the previous match is ignored until
-  the first auto clock.
+  the first auto clock. A spectator that joins a running match accepts the
+  current positive clock after about a second.
 - A room update that omits the driver seat is debounced for 2.5 s in the lobby
-  and 5 s during a match. The CLI waits for the engine's exit `7`; a returning
-  seat cancels the demotion and re-emits a driver room event.
+  and 5 s during a match. Without a requested `--slot`, the CLI waits for the
+  engine's exit `7`; with `--slot`, the engine logs the unavailable seat and
+  continues instead. A returning seat cancels the demotion and re-emits a driver
+  room event.
 - Navigating back to the menu/multiplayer screen after joining exits `6`
   (`left_room`) so the orchestrator can restart or rejoin.
 - The engine refuses a `room_join` whose access is not `PRIVATE` (case-insensitive)
@@ -430,9 +435,10 @@ The CLI adds several watchdogs on top of the engine:
   release, or use `--no-build-check` for offline debugging.
 
 The engine itself does not attempt to reconnect to a running match. Rejoining a
-match in progress puts you in as a spectator, so the safe behavior is a clear
-failure; the orchestrator can start a fresh bot for the next match. The
-room-list socket closing is reported but is not fatal.
+match in progress puts you in as a spectator; without `--slot` the safe behavior
+is a clear failure, while a requested slot logs the outcome and continues. The
+orchestrator can start a fresh bot for the next match. The room-list socket
+closing is reported but is not fatal.
 
 CLI exit codes: `0` normal, `1` engine/boot error, `2` bad arguments/config,
 `3` build/asset pin failure, `4` protocol mismatch, `5` state/join/heartbeat
@@ -483,14 +489,18 @@ The `0x21` protocol hello must report version `1`; a mismatch is a hard error
   and the normalized frame; it logs blue keyboard movement as observational
   evidence (a verified run moved BlueD toward red, dx -10.376). Headless
   Chromium tab focus makes that movement check flaky, so it is not a hard gate.
-  A headless blue *gamepad* seat still needs the team server (the public per-IP
-  limit blocks a second engine).
+  A headless blue *gamepad* seat still needs the team server; the public per-IP
+  limit makes six bots on one IP unreliable.
 - Six-robot identity/team validation should be repeated on the team lead's
   local server; `me`/`is_me` and the `0x06` seat parser are the safety
   mechanisms.
 - The engine prefers the render-region **predicted pose** (~48 Hz) and reports
   `pose_source`. It falls back to the ~15 Hz acked copy if the render copy is
   missing. A 10–30 Hz `emit_hz` is enough; velocities use the last changed pose.
+- A spectator that joins a running match accepts the live positive clock, but
+  the client's local simulation may not populate robots/fuel until the next
+  match (`0 robots`, `fuel_count 503`, `fuel_ok:false` in current tests). Treat
+  mid-match spectator robot/fuel telemetry as best-effort.
 - The engine is Node + wasm. A native Wasmtime engine is the Phase 2
   optimization; the JSON/binary API is designed to survive that swap.
 - Point at a locally hosted server with `--server <host:port>`; the engine sets

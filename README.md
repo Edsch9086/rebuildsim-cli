@@ -21,9 +21,11 @@ different live build unless `RB_ALLOW_BUILD_UPDATE=1`, and it never updates
   48-record chunks, fixed-point positions) and match/room state. It does **not**
   send robot poses. Robot poses come from the client-side deterministic
   simulation.
-- The wasm runs **headless in Node** with a no-op WebGL2 context at ~59 fps. No
-  Chromium, no Playwright, no GPU. Requires Node >= 22. Measured ~19% of one core and ~180 MB RSS for
-  a single bot at default fuel; 3v3/4,300-fuel runs are not yet measured.
+- The wasm runs **headless in Node** with a no-op WebGL2 context. The render loop
+  is ~60 Hz (rAF), while the game's fixed simulation/input tick is **120 Hz** (two
+  ticks per frame). No Chromium, no Playwright, no GPU. Requires Node >= 22.
+  Measured ~19% of one core and ~180 MB RSS for a single bot at default fuel;
+  3v3/4,300-fuel runs are not yet measured.
 - We can drive the real client's UI in the headless engine (create/join by code,
   ready, start) and read the live fuel array + player pose structs out of wasm memory.
   The player-state pose updates live; driver input works during auto as soon as
@@ -43,7 +45,7 @@ different live build unless `RB_ALLOW_BUILD_UPDATE=1`, and it never updates
 | Create room / join room by code | ✅ name/room-code UI retried; join timeout still applies |
 | Ready / start match | ✅ joiner auto-ready; test host can start |
 | Fuel positions from wasm memory | ✅ live 6-byte array; 7-byte start table is the fallback |
-| Fuel positions from server packets | ✅ present records locate/verify the live 6-byte array; absent records are airborne-only |
+| Fuel positions from server packets | ✅ present records locate/verify the live 6-byte array; absent records are not ground-absence evidence |
 | Robot pose (predicted) | ✅ render copy ~48 Hz; acked fallback |
 | Robot heading | ✅ chassis yaw; `turret_heading` exposed separately |
 | Robot identity | ✅ `me` + `is_me` by username (1-10 ASCII) |
@@ -60,7 +62,7 @@ different live build unless `RB_ALLOW_BUILD_UPDATE=1`, and it never updates
 | Timeouts / disconnect handling | ✅ state watchdog, room-WS exit, aux-close ignore, lobby restart |
 | Spawnpoint selection | ⏸ dropped for now (infer from spawn pose) |
 | Local server (`--server`) | ✅ connects to a local WS listener |
-| Fuel rule (`--fuel`) | test-only host UI flow; 25% → 150 fuel validated |
+| Fuel rule (`--fuel`) | test-only host UI flow; 25% → 150 and 100% → 456 fuel validated |
 | Robot selection | ✅ `--robot <id>` after join (0x07 replay; game default variant, e.g. 2910 V2) |
 | Slot selection | ✅ `--slot <slot>`: redC/red0..redHP, blueC/blue0..blueHP, referee, spectator; occupied/denied slots are logged, not fatal |
 | Chat | ✅ read/write `0x14`; `EngineEvent::Chat`, `Engine::send_chat`, and repeatable `--chat <TEXT>` |
@@ -127,7 +129,9 @@ If the engine assets live somewhere else, pass `--asset-dir <DIR>` or set
 `RB_ASSET_DIR`. The engine uses the current build downloaded by `prepare.mjs`.
 To point at a locally hosted server build, pass `--server <host:port>` to the
 engine or the Rust CLI. For repeated multi-bot tests, use that local server; the
-public server enforces a per-IP connection limit.
+public server has a per-IP connection limit and rate limiting; two clients from
+one IP have worked in recent tests, but six-bot runs should use the local server
+or separate egress IPs.
 
 See `docs/SURVEY.md` for the architecture discussion, `docs/PROTOCOL.md` for
 the packet/memory details, and `docs/API.md` for the engine/CLI API.

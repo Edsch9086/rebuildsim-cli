@@ -9,6 +9,9 @@ Runs the real REBUILD Simulator `index.js` + `index.wasm` in Node with:
 
 Requires **Node 22+** (global `fetch` and `WebSocket`; tested on Node 26).
 
+The fake render loop runs at ~60 Hz; the game's fixed simulation/input tick is
+**120 Hz** (two ticks per frame). `--emit-hz` only controls state emission.
+
 ## Prepare
 
 ```bash
@@ -54,9 +57,10 @@ Flags:
 --field-frame       raw global coordinates (default: alliance-normalized)
 --frame-alliance red|blue  diagnostic override for the output frame (r/b accepted)
 --hub-order red|blue  force the SHIFT-1 inactive hub (tied AUTO/testing)
---expect-build H    fail fast (exit 3) unless cache/build.json matches H
+--expect-build <H>  fail fast (exit 3) unless cache/build.json matches H
 --no-build-check    skip trusted/live checks (build.json asset hashes still checked)
 --allow-public      test-only: permit a non-PRIVATE or missing room_join access
+--asset-dir <DIR>   assets directory (default: engine/cache, or RB_ASSET_DIR)
 --emit-hz <N>       state rate (1..60, default 10)
 --debug             verbose engine logs
 --wslog             capture WebSocket frames for dumpws (also on with --debug)
@@ -79,6 +83,7 @@ stdout is JSON lines only:
 {"type":"room","code":"ABCDE","host":true,"seated":true,"role":"driver",
  "match_active":false,"seats":[...]}
 {"type":"match","phase":"countdown","substage":"prematch","time":null,"seats":[...]}
+{"type":"chat","name":"Player","text":"hello","system":false,"kind":0}
 {"type":"score","seq":0,"red":7,"blue":4,"auto_red":3,"auto_blue":2}
 {"type":"state","seq":0,"t":...,"phase":"auto","substage":"auto","time":158.0,
  "time_remaining":158.0,"substage_remaining":15.0,
@@ -143,7 +148,8 @@ that carried `0x06`. The Rust CLI uses these for timeout/exit handling.
 
 `--binary` frames stdout with a 16-byte `RSB1` header. Kind 2 carries packed
 fuel (`present u8, x u16, y u16, z u16`) for the following state; that state has
-`fuel_bin: true` and an empty `fuel` array. Packed records carry only
+`fuel_bin: true` and an empty `fuel` array. These are **output** records; they
+are not the live 6-byte simulation array. Packed records carry only
 `present/x/y/z`; packet `vx/vy/vz/count/flags` are JSON-mode only. See
 `docs/PROTOCOL.md` §1.7.
 
@@ -151,6 +157,7 @@ fuel (`present u8, x u16, y u16, z u16`) for the following state; that state has
 
 ```bash
 npm test                 # room06 + hub + matchstate (offline)
+cargo test               # Rust API/event parsing, including chat
 cargo build -p rebuildsim-cli
 npm run test:cli         # deterministic fake-engine CLI exit codes
 
@@ -195,8 +202,8 @@ Playwright.
   intended contract; `alliance` is diagnostic only. `--field-frame` returns raw
   global coordinates. Output rotation is verified; the 4-client browser test
   logs blue keyboard movement as observational evidence (headless tab focus is
-  flaky), and a headless blue gamepad seat still needs the team server (public
-  per-IP limit).
+  flaky), and a headless blue gamepad seat still needs the team server; six bots
+  on one public IP are not reliable.
 - Scores come from `0x41` (`+14` red, `+16` blue, `+18`/`+28` auto) and are
   emitted with the state and as `score` events on change.
 - `hopper_fuel` is the local robot's hopper count (u32 at name+0x4b).
@@ -234,10 +241,10 @@ Playwright.
   evidence. If the live array is not found, the 7-byte table is the fallback.
   `fuel_ok` is true when the selected array is verified. It does not assume 456.
 - One engine = one wasm instance + two WebSocket connections (room list + room).
-  For multiple bots, spawn one
-  process per bot. The **public server has a per-IP connection limit**; a second
-  headless engine from the same IP was closed in testing. Use the local server
-  or separate IPs for six-bot runs.
+  For multiple bots, spawn one process per bot. The **public server has a per-IP
+  connection limit** and rate limiting; host+joiner (two engines) has worked from
+  one IP in recent tests, but six-bot runs should use the local server or
+  separate egress IPs.
 - A dropped **room** WebSocket is fatal for the current match; the engine reports
   it but does not auto-reconnect. Auxiliary room-list/queue sockets close with
   `1006` routinely; they are logged as `ws aux close` and ignored, and the

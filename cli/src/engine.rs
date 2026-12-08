@@ -282,7 +282,8 @@ pub struct GameState {
     /// False when the engine knows `fuel_count` but could not read the array.
     #[serde(default)]
     pub fuel_ok: bool,
-    /// "packet" when packet records located the array, "scan" for the fallback.
+    /// "packet"/"scan" for the live 6-byte array, "table" for the 7-byte
+    /// start/presence fallback.
     #[serde(default)]
     pub fuel_source: Option<String>,
 }
