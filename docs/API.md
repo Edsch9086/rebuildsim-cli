@@ -120,10 +120,100 @@ pub struct GameState {
     pub fuel_bin: bool,          // fuel arrived on the binary channel
     pub fuel_ok: bool,           // true when the selected fuel array is verified
     pub fuel_source: Option<String>, // "packet" | "scan" | "table"
+    pub fouls: Option<FoulsState>,   // automatic-referee counters
+    pub pin: Option<PinState>,       // live ring timer from the robot record
     pub ws_open: u32,
     pub ws_closed: u32,
 }
 ```
+
+`FoulsState` comes from the wasm automatic-referee log (there is no foul
+packet; see `FOULS.md`):
+
+```rust
+pub struct FoulsState {
+    pub red: FoulCounts,
+    pub blue: FoulCounts,
+    pub count: u32,   // calls in the 16-slot log
+}
+pub struct FoulCounts {
+    pub minor: u32,
+    pub major: u32,
+}
+```
+
+A new call also produces `EngineEvent::Foul`:
+
+```rust
+Foul {
+    clock: f64,            // match clock at the call
+    rule: String,          // "G403" | "G418" | "G420"
+    severity: String,      // "minor" | "major"
+    robot_index: u8,       // 0..5, seat order
+    name: Option<String>,
+    team_id: Option<u16>,  // robot/team id from the 0x06 seat
+    alliance: Option<String>,
+}
+```
+
+Rule meanings: `G403` contact with an opponent in AUTO, `G418` pinning at the
+3-second count, `G420` tower protection in the last 30 seconds. A mid-match
+join replays the calls already in the log.
+
+### `PinState` (the ring)
+
+The ring is the game's per-robot pin timer, read from the robot record (name
+at `+0x00`, id at `+0x18`, timers at `+0x68`/`+0x74`). It is present on every
+client, so it works for the pinner, the victim, and spectators. It is not a
+center-distance calculation.
+
+```rust
+pub struct PinState {
+    pub active: bool,       // ring/pin episode live
+    pub state: String,      // "active" | "pending" | "inactive"
+    pub seconds: f32,       // cumulative pinner timer
+    pub pending_seconds: f32, // held +0x74 timer; survives release
+    pub countdown: Option<f32>, // 3 s countdown, drains 1.0/s, stops at 0
+    pub fill: Option<f32>,  // 3 - countdown (ring fill)
+    pub next_interval_in: f32, // next 3 s timer boundary (not a guaranteed foul)
+    pub intervals: u32,     // completed 3 s timer intervals, not actual calls
+    pub distance: f32,      // center distance, diagnostic only
+    pub robot: Option<String>,   // opponent in the selected pair
+    pub team_id: Option<u16>,
+    pub alliance: Option<String>,
+    /// Raw timer for each robot in the pair, keyed by name.
+    pub timers: BTreeMap<String, f32>,
+    /// Full record timer fields for the pair, keyed by name.
+    pub raw: BTreeMap<String, PinRecord>,
+}
+
+pub struct PinRecord {
+    pub t38: f32,  // record +0x38
+    pub t60: f32,  // record +0x60
+    pub t68: f32,  // record +0x68, current pin timer
+    pub t74: f32,  // record +0x74, second current pin timer
+}
+```
+
+`countdown` resets to 3.0 while the pin is active, drains at 1.0/s, and stops
+at 0 when the pair is fully released; `fill = 3 - countdown`. Use `countdown`
+or `seconds` when the exact game timer matters.
+
+**Contact gating:** `seconds`, `intervals`, and `next_interval_in` are timer
+values, not a promise of a foul. The auto-referee only assesses G418 while the
+robots are in active contact; a bot can sit in range with the cumulative timer
+rising and receive no further calls (confirmed by a push/release capture). Use
+the `foul` events for actual calls. `pin.active` is false once the countdown
+has drained to 0; `pin.seconds` may still rise after release but is not a live
+pin.
+
+**Three states:** `state` is `"active"` while the ring/pin episode is live,
+`"pending"` after the ring countdown drains but `pending_seconds` is still
+held, and `"inactive"` when both are zero. `pending_seconds` is the held
+`+0x74` timer; it does not drain on release even though the ring countdown
+does, so a re-pin resumes ahead of zero. Caution: `"active"` means the ring is
+live, not necessarily that the robots are touching; foul assessment remains
+contact-gated.
 
 Verified substage boundaries (from a full HUD capture):
 
@@ -289,11 +379,15 @@ Engine → CLI:
 {"type":"match","phase":"countdown","substage":"prematch","time":null,"seats":[...]}
 {"type":"chat","name":"MyBot","text":"hello","system":false,"kind":0}
 {"type":"score","seq":42,"red":7,"blue":4,"auto_red":3,"auto_blue":2}
+{"type":"foul","seq":42,"t":1794772715.59,"clock":91.059,"rule":"G418",
+ "severity":"major","robot_index":0,"name":"MyBot","team_id":4414,
+ "alliance":"red"}
 {"type":"state","seq":42,"t":1794772715.59,"phase":"auto","substage":"auto",
  "time":158.8,"time_remaining":158.8,"substage_remaining":15.8,
  "red_score":7,"blue_score":4,"auto_red_score":3,"auto_blue_score":2,
  "scores":{"red":7,"blue":4},"protocol":1,"frame":"alliance","alliance":"red",
  "fuel_count":456,"fuel_ok":true,"fuel_source":"packet",
+ "fouls":{"red":{"minor":3,"major":8},"blue":{"minor":0,"major":0},"count":11},
  "hopper_fuel":8,"hopper_capacity":55,   // default 359 actual capacity
  "intake_active":false,"hub":{"active":true,"red_active":true,"blue_active":true,
  "red_inactive_first":true,"phase":"auto","source":"auto_score"},
@@ -390,6 +484,22 @@ The engine emits each received message as:
   field. Empty text is ignored; text is truncated safely at 96 bytes.
 - The CLI prints `chat Name: text` and `chat [room] text`. Repeat
   `--chat <TEXT>` to send several messages after joining.
+
+## Fouls
+
+The automatic referee runs inside the wasm client, so fouls arrive as engine
+events rather than socket packets (see `FOULS.md` for the memory layout and a
+captured match).
+
+- `state.fouls` is `{red:{minor,major}, blue:{minor,major}, count}` when the
+  log is readable, otherwise `null`.
+- Each new call emits `{"type":"foul", ...}` with `rule`, `severity`, match
+  `clock`, `robot_index`, and the seat's `name`/`team_id`/`alliance`.
+- The CLI prints `foul <RULE> <severity> <alliance> <team> <name>
+  robot=<i> clock=<t>` and appends `fouls=r<minor>/<major> b<minor>/<major>`
+  to the periodic state line.
+- A mid-match join replays the calls already in the log. The log holds 16
+  calls; once full, the newest overwrites the oldest slot.
 
 ## Timeouts and disconnect handling
 
@@ -501,6 +611,13 @@ The `0x21` protocol hello must report version `1`; a mismatch is a hard error
   the client's local simulation may not populate robots/fuel until the next
   match (`0 robots`, `fuel_count 503`, `fuel_ok:false` in current tests). Treat
   mid-match spectator robot/fuel telemetry as best-effort.
+- Foul calls and team counters are wired (`state.fouls`, `foul` events), and
+  the ring is exposed as `state.pin` from the game's per-robot pin timer
+  (`+0x68`/`+0x74` in the robot record) plus the 3 s countdown. The 3 s / 6 s
+  escalation is confirmed from the G418 call times (`94.050 -> 91.059` =
+  2.991 s). `seconds`/`countdown` are the game values; `intervals` and
+  `next_interval_in` are timer estimates and do **not** imply a foul unless
+  the robots are in active contact.
 - The engine is Node + wasm. A native Wasmtime engine is the Phase 2
   optimization; the JSON/binary API is designed to survive that swap.
 - Point at a locally hosted server with `--server <host:port>`; the engine sets

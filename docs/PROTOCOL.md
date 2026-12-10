@@ -279,6 +279,21 @@ The server records it as `room_action` `action: "bench"`, `by: "self"`. Player
 seat moves use `0x09` too (`action: "seat_move"`); the full target encoding is
 not decoded. The engine drives the room UI rather than synthesizing this packet.
 
+### 1.11 Automatic referee
+
+There is no foul packet. The client wasm runs the automatic referee and keeps
+the call log and team counters in the heap (see `FOULS.md` for the layout and
+the live capture). The engine scans for the log and exposes it as
+`state.fouls` plus `foul` events; the CLI prints one line per call.
+
+The `0x41` frame carries the scores but not the foul counters. Its decimal
+offsets 20/22/24/26 are a separate counter block and must not be read as
+minor/major.
+
+The live pin ring is a per-robot float in the heap robot record (name `+0x00`,
+robot id `+0x18`, timers `+0x68`/`+0x74`). Every client has the record, so the
+ring is visible to the pinner, victim, and spectators. See `FOULS.md`.
+
 ## 2. Wasm memory map
 
 Addresses are examples from one run; heap layout shifts between runs. Use

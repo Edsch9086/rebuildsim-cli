@@ -350,8 +350,33 @@ fn print_state(state: &GameState, username: &str) {
         Some(false) => "hub=off",
         None => "hub=?",
     };
+    let foul_s = match &state.fouls {
+        Some(f) => format!(
+            " fouls=r{}/{} b{}/{}",
+            f.red.minor, f.red.major, f.blue.minor, f.blue.major
+        ),
+        None => String::new(),
+    };
+    let pin_s = match &state.pin {
+        Some(p) if p.active => {
+            let cd = p
+                .countdown
+                .map(|c| format!(" cd={c:.1}s"))
+                .unwrap_or_default();
+            format!(
+                " pin={:.1}s state={} pend={:.1}s{} next~={:.1}s {}",
+                p.seconds,
+                p.state,
+                p.pending_seconds,
+                cd,
+                p.next_interval_in,
+                p.robot.as_deref().unwrap_or("?")
+            )
+        }
+        _ => String::new(),
+    };
     println!(
-        "state #{:<5} {:<10} t={:<7} score={}-{} {} robots={:<2} fuel={}/{} {}",
+        "state #{:<5} {:<10} t={:<7} score={}-{} {} robots={:<2} fuel={}/{} {}{}{}",
         state.seq,
         format!("{}/{}", state.phase, state.substage),
         time,
@@ -361,7 +386,9 @@ fn print_state(state: &GameState, username: &str) {
         state.robots.len(),
         state.fuel.len(),
         fuel_count,
-        me_s
+        me_s,
+        foul_s,
+        pin_s
     );
 }
 
@@ -633,6 +660,24 @@ fn main() {
                 } else {
                     println!("chat {name}: {text}");
                 }
+                last_heartbeat = Instant::now();
+            }
+            Ok(Some(EngineEvent::Foul {
+                clock,
+                rule,
+                severity,
+                robot_index,
+                name,
+                team_id,
+                alliance,
+            })) => {
+                let who = name.as_deref().unwrap_or("?");
+                let team = team_id.map(|id| id.to_string()).unwrap_or_else(|| "?".into());
+                let side = alliance.as_deref().unwrap_or("?");
+                println!(
+                    "foul {rule} {severity} {side} {team} {who} \
+                     robot={robot_index} clock={clock:.3}"
+                );
                 last_heartbeat = Instant::now();
             }
             Ok(Some(EngineEvent::Score {

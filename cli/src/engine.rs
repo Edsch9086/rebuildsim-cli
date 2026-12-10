@@ -220,6 +220,82 @@ where
     Ok(value.unwrap_or_else(|| "unknown".to_string()))
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FoulCounts {
+    #[serde(default)]
+    pub minor: u32,
+    #[serde(default)]
+    pub major: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FoulsState {
+    #[serde(default)]
+    pub red: FoulCounts,
+    #[serde(default)]
+    pub blue: FoulCounts,
+    /// Number of calls in the engine's foul log.
+    #[serde(default)]
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PinRecord {
+    #[serde(default)]
+    pub t38: f32,
+    #[serde(default)]
+    pub t60: f32,
+    #[serde(default)]
+    pub t68: f32,
+    #[serde(default)]
+    pub t74: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PinState {
+    /// True while the ring/pin episode is live (not necessarily touching).
+    #[serde(default)]
+    pub active: bool,
+    /// "active" (ring live), "pending" (ring drained, residual timer held),
+    /// or "inactive".
+    #[serde(default)]
+    pub state: String,
+    /// The game's cumulative pin timer for the pinner.
+    #[serde(default)]
+    pub seconds: f32,
+    /// Held pin timer (`+0x74`) that does not drain on release.
+    #[serde(default)]
+    pub pending_seconds: f32,
+    /// The game's 3 s countdown (3.0 -> 0.0, resets while pinned).
+    #[serde(default)]
+    pub countdown: Option<f32>,
+    /// Ring fill (`3 - countdown`).
+    #[serde(default)]
+    pub fill: Option<f32>,
+    /// Seconds until the next 3 s interval boundary. This is an estimate; the
+    /// auto-referee only assesses a foul while the robots are in active contact.
+    #[serde(default)]
+    pub next_interval_in: f32,
+    /// Completed 3 s intervals of the cumulative timer, not actual calls.
+    #[serde(default)]
+    pub intervals: u32,
+    #[serde(default)]
+    pub distance: f32,
+    /// The opponent robot, when the pair is resolved.
+    #[serde(default)]
+    pub robot: Option<String>,
+    #[serde(default)]
+    pub team_id: Option<u16>,
+    #[serde(default)]
+    pub alliance: Option<String>,
+    /// Raw per-robot timers from the robot records, keyed by name.
+    #[serde(default)]
+    pub timers: std::collections::BTreeMap<String, f32>,
+    /// Full record timer fields for the selected pair, keyed by name.
+    #[serde(default)]
+    pub raw: std::collections::BTreeMap<String, PinRecord>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameState {
     pub seq: u64,
@@ -286,6 +362,12 @@ pub struct GameState {
     /// start/presence fallback.
     #[serde(default)]
     pub fuel_source: Option<String>,
+    /// Automatic-referee counters, when the wasm foul log is readable.
+    #[serde(default)]
+    pub fouls: Option<FoulsState>,
+    /// Derived live pin timer for the closest opposing pair.
+    #[serde(default)]
+    pub pin: Option<PinState>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -371,6 +453,25 @@ pub enum EngineEvent {
         system: bool,
         #[serde(default)]
         kind: u8,
+    },
+    /// One automatic-referee call. `rule` is `G403`, `G418`, or `G420`.
+    #[serde(rename = "foul")]
+    Foul {
+        /// Match clock at the call (seconds remaining).
+        #[serde(default)]
+        clock: f64,
+        rule: String,
+        /// "minor" or "major".
+        severity: String,
+        /// Robot index in seat order, 0..5.
+        #[serde(default)]
+        robot_index: u8,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        team_id: Option<u16>,
+        #[serde(default)]
+        alliance: Option<String>,
     },
     #[serde(rename = "score")]
     Score {
@@ -1115,6 +1216,62 @@ mod tests {
             }
             other => panic!("expected error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn foul_event_and_counters_parse() {
+        let event: EngineEvent = serde_json::from_str(
+            r#"{"type":"foul","clock":91.059,"rule":"G418","severity":"major",
+                "robot_index":0,"name":"potat9086","team_id":4414,"alliance":"red"}"#,
+        )
+        .expect("foul event");
+        match event {
+            EngineEvent::Foul {
+                rule,
+                severity,
+                robot_index,
+                name,
+                team_id,
+                ..
+            } => {
+                assert_eq!(rule, "G418");
+                assert_eq!(severity, "major");
+                assert_eq!(robot_index, 0);
+                assert_eq!(name.as_deref(), Some("potat9086"));
+                assert_eq!(team_id, Some(4414));
+            }
+            other => panic!("expected foul, got {other:?}"),
+        }
+
+        let state: GameState = serde_json::from_str(
+            r#"{"seq":1,"t":0,"phase":"teleop","substage":"shift1",
+                "fouls":{"red":{"minor":3,"major":8},
+                         "blue":{"minor":0,"major":0},"count":11}}"#,
+        )
+        .expect("state with fouls");
+        let fouls = state.fouls.expect("fouls block");
+        assert_eq!(fouls.red.minor, 3);
+        assert_eq!(fouls.red.major, 8);
+        assert_eq!(fouls.blue.major, 0);
+        assert_eq!(fouls.count, 11);
+    }
+
+    #[test]
+    fn pin_state_parses() {
+        let state: GameState = serde_json::from_str(
+            r#"{"seq":1,"t":0,"phase":"teleop","substage":"shift1",
+                "pin":{"active":true,"seconds":2.1,"next_interval_in":0.9,
+                       "intervals":0,"distance":1.12,"robot":"DummyBot",
+                       "team_id":359,"alliance":"blue"}}"#,
+        )
+        .expect("state with pin");
+        let pin = state.pin.expect("pin block");
+        assert!(pin.active);
+        assert!((pin.seconds - 2.1).abs() < 1e-4);
+        assert!((pin.next_interval_in - 0.9).abs() < 1e-4);
+        assert_eq!(pin.robot.as_deref(), Some("DummyBot"));
+        assert_eq!(pin.team_id, Some(359));
+        assert_eq!(pin.alliance.as_deref(), Some("blue"));
     }
 
     #[test]
