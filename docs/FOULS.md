@@ -36,7 +36,9 @@ so scan for it rather than hard-coding the address.
 Signature for a scan: 16 consecutive 8-byte slots where `time` is a finite
 float in `[-5, 170]`, `(code & 0x01FF00FF)` is small, `(code >>> 16) & 0xFF` is
 `1..3`, `(code >>> 8) & 0xFF` is `0..5`, `code >>> 24 == 1`, and the count at
-`array + 0x80` equals the number of non-zero slots.
+`array + 0x80` is the log length. The four counters are cumulative and may
+exceed the 16-slot log; require their sum to be at least the log length, not
+equal to it.
 
 ## Team counters
 
@@ -83,7 +85,7 @@ The G418 pair `94.050 -> 91.059` is **2.991 s** apart: the minor is called at
 move), validates the 16 slots plus the four counters, and then reads it every
 state tick.
 
-State (`state.fouls`, omitted only while the log is unreadable):
+State (`state.fouls`; `null` while the log is unreadable):
 
 ```json
 "fouls": {
@@ -126,7 +128,7 @@ spectators.
 Record layout (name string is the anchor):
 
 ```
-+0x00  32-byte zero-padded name
++0x00  24-byte zero-padded name
 +0x18  u16 robot/team id
 +0x38  f32 (pin-related / cumulative)
 +0x60  f32
@@ -171,10 +173,15 @@ drains to 0 and stops. The ring is drawn from this value (fill =
 `3 - countdown`).
 
 The engine exposes `state.pin` with `seconds` (the cumulative pinner timer),
-`countdown` (the 3 s value), `fill`, `next_interval_in`, `intervals`, the
-opponent, and the raw per-robot `timers`/`raw` maps. `countdown` and `seconds`
-are the game values; `next_interval_in`/`intervals` are timer estimates, not a
-promise of a foul.
+`pending_seconds` (the held `+0x74`), `countdown` (the 3 s value), `fill`,
+`next_interval_in`, `intervals`, the victim, and the pair's `timers`/`raw`
+maps. `countdown` and `seconds` are the game values; `next_interval_in`/
+`intervals` are timer estimates, not a promise of a foul.
+
+`0x27094C` is build-specific. The engine checks the pinned build and the
+memory bound before reading it; if either check fails, `countdown`/`fill` are
+`null`, `active` is false, and `state` is `"unknown"`. When no pair has a
+nonzero timer, `state.pin` is `null` rather than an `"inactive"` object.
 
 ## Foul assessment is contact-gated
 
@@ -197,10 +204,11 @@ timer boundary; it does not guarantee a foul.
 
 `pin.active` tracks the ring: it becomes false once the countdown has drained
 to 0 and stopped. `pin.state` is `"active"` while the ring is live,
-`"pending"` when the ring has drained but `pending_seconds` is still held, and
-`"inactive"` when both are zero. `pin.seconds`/`raw` may still show a rising
-cumulative value after release, but that is not a live pin and does not
-produce more calls.
+`"pending"` when the ring has drained but `pending_seconds` is still held,
+`"inactive"` when both are zero, and `"unknown"` when the countdown address is
+unavailable. When no pair has a nonzero timer, `state.pin` is `null`.
+`pin.seconds`/`raw` may still show a rising cumulative value after release,
+but that is not a live pin and does not produce more calls.
 
 ## Three pin states
 
@@ -227,6 +235,10 @@ trace, so that timing remains to be confirmed.
 
 ## Still open
 
+- The countdown address is build-gated and range-checked, but range checking
+  cannot detect a move to a different float that also happens to be in
+  `0..3`. A dynamic locator (correlating with the record timers or the foul
+  log) is the robust next step.
 - Rule attribution above comes from the event `rule` byte. Team attribution
   comes from the panel counters and the robot index; with more than one robot
   per alliance the index -> seat mapping needs one confirming capture.

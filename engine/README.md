@@ -85,10 +85,16 @@ stdout is JSON lines only:
 {"type":"match","phase":"countdown","substage":"prematch","time":null,"seats":[...]}
 {"type":"chat","name":"Player","text":"hello","system":false,"kind":0}
 {"type":"score","seq":0,"red":7,"blue":4,"auto_red":3,"auto_blue":2}
+{"type":"foul","seq":0,"clock":156.976,"rule":"G418","severity":"minor",
+ "robot_index":0,"name":"TestBot","team_id":4414,"alliance":"red"}
 {"type":"state","seq":0,"t":...,"phase":"auto","substage":"auto","time":158.0,
  "time_remaining":158.0,"substage_remaining":15.0,
  "red_score":7,"blue_score":4,"auto_red_score":3,"auto_blue_score":2,
  "frame":"alliance","alliance":"red","fuel_count":456,
+ "fouls":{"red":{"minor":1,"major":0},"blue":{"minor":0,"major":0},"count":1},
+ "pin":{"active":true,"state":"active","seconds":2.58,"pending_seconds":1.97,
+        "countdown":1.07,"fill":1.93,"next_interval_in":0.42,"intervals":0,
+        "distance":1.0,"robot":"DummyBot","team_id":359,"alliance":"blue"},
  "hopper_fuel":8,"hopper_capacity":55,"intake_active":false,
  "hub":{"active":true,"red_active":true,"blue_active":true,
         "red_inactive_first":true,"phase":"auto","source":"auto_score"},
@@ -98,6 +104,12 @@ stdout is JSON lines only:
  "robots":[...],
  "fuel":[{"id":0,"x":-0.366,"y":-1.0466,"z":0.0748,"present":true}]}
 ```
+
+`fouls` and `foul` come from the wasm automatic-referee log (there is no foul
+packet). `pin` is the live ring timer: `state` is `active`, `pending`,
+`inactive`, or `unknown`, and `pending_seconds` is the held residual that makes
+a re-pin start ahead of zero. Foul assessment is contact-gated; use `foul`
+events for actual calls. See `docs/FOULS.md`.
 
 stderr is debug/status output.
 

@@ -2147,6 +2147,8 @@ let foulAddr = 0;
 let foulNextScan = 0;
 let foulSeen = 0;
 let foulLastKey = '';
+let foulScanFails = 0;
+let lastPinPhase = '';
 
 function foulDecode(code) {
   return {
@@ -2158,35 +2160,37 @@ function foulDecode(code) {
 
 function readFoulsAt(base) {
   const a = u8();
-  if (!(base > 0) || base + 0x84 > a.length) return null;
+  if (!(base >= 0x60) || base + 0x84 > a.length) return null;
   const buf = Buffer.from(a.buffer, a.byteOffset, a.byteLength);
   const count = buf.readUInt32LE(base + 0x80);
   if (count > 16) return null;
   const events = [];
-  let prev = Infinity;
   for (let i = 0; i < count; i++) {
     const o = base + i * 8;
     const clock = buf.readFloatLE(o);
     const code = buf.readUInt32LE(o + 4);
     if (!Number.isFinite(clock) || clock < -5 || clock > 170) return null;
-    // Match clock counts down, so calls are appended in non-increasing order.
-    if (clock > prev + 0.002) return null;
-    prev = clock;
     if ((code >>> 24) !== 0x01) return null;
+    const severity = code & 0xff;
+    const robot = (code >>> 8) & 0xff;
     const d = foulDecode(code);
-    if (!d.rule) return null;
+    if (severity > 1 || robot > 5 || !d.rule) return null;
     events.push({
       clock: +clock.toFixed(3), rule: d.rule,
       severity: d.severity, robot_index: d.robot_index,
     });
   }
+  // Chronological (newest last), even if a full 16-slot log has rotated.
+  events.sort((x, y) => y.clock - x.clock);
   const blueMinor = buf.readUInt32LE(base - 0x5C);
   const redMinor = buf.readUInt32LE(base - 0x58);
   const blueMajor = buf.readUInt32LE(base - 0x54);
   const redMajor = buf.readUInt32LE(base - 0x50);
   const counters = [blueMinor, redMinor, blueMajor, redMajor];
-  if (counters.some(v => v > 64)) return null;
-  if (blueMinor + redMinor + blueMajor + redMajor !== count) return null;
+  if (counters.some(v => v > 999)) return null;
+  // The counters are cumulative; the log only keeps the most recent 16 calls,
+  // so the counters may exceed the slot count. Do not require equality here.
+  if (blueMinor + redMinor + blueMajor + redMajor < count) return null;
   return {
     base, count, events,
     red: { minor: redMinor, major: redMajor },
@@ -2215,11 +2219,14 @@ function readFouls() {
   }
   const now = Date.now();
   if (now < foulNextScan) return null;
-  foulNextScan = now + 1500;
+  foulNextScan = now + (foulScanFails >= 3 ? 5000 : 1500);
   const found = scanFouls();
   if (found) {
+    foulScanFails = 0;
     foulAddr = found.base;
     log('foul log at 0x' + found.base.toString(16), 'count', found.count);
+  } else {
+    foulScanFails++;
   }
   return found;
 }
@@ -2272,10 +2279,21 @@ const PIN_PERIOD = 3.0;
 // Build b654373: the per-pin 3 s countdown that drives the ring. It resets to
 // 3.0 while the pin is active, drains at 1.0/s, and stops at 0 on release.
 const PIN_COUNTDOWN_ADDR = 0x27094C;
+const PIN_COUNTDOWN_BUILD = 'b654373';
 const pinRecordCache = new Map();
+const pinRecordMiss = new Map();
+
+function validPinRecord(t38, t60, t68, t74) {
+  return [t38, t60, t68, t74].every(Number.isFinite)
+    && t38 >= -1 && t38 <= 200
+    && t68 >= -1 && t68 <= 200
+    && t74 >= -1 && t74 <= 200;
+}
 
 function pinCountdown() {
   if (!mem) return null;
+  if (PIN_COUNTDOWN_ADDR + 4 > mem.buffer.byteLength) return null;
+  if (buildHash && buildHash !== PIN_COUNTDOWN_BUILD) return null;
   const v = f32(PIN_COUNTDOWN_ADDR);
   if (!Number.isFinite(v) || v < -0.01 || v > PIN_PERIOD + 0.01) return null;
   return v;
@@ -2283,72 +2301,88 @@ function pinCountdown() {
 
 function pinRecord(name, robotId) {
   if (!mem || !name) return null;
+  const nameBuf = Buffer.from(name, 'utf8');
+  // The record name field is 24 bytes; reject names that would overlap the id.
+  if (!nameBuf.length || nameBuf.length > 23) return null;
   const a = u8();
   const cached = pinRecordCache.get(name);
   if (cached && cached + 0x80 < a.length) {
-    const nm = Buffer.from(a.buffer, a.byteOffset + cached, name.length);
-    if (nm.equals(Buffer.from(name, 'utf8')) && a[cached + name.length] === 0
-        && (!robotId || u16(cached + 0x18) === robotId)) {
-      return {
-        addr: cached, t38: f32(cached + 0x38), t60: f32(cached + 0x60),
-        t68: f32(cached + 0x68), t74: f32(cached + 0x74),
-      };
+    const nm = Buffer.from(a.buffer, a.byteOffset + cached, nameBuf.length);
+    const id = u16(cached + 0x18);
+    if (nm.equals(nameBuf) && a[cached + nameBuf.length] === 0
+        && id !== 0 && (!robotId || id === robotId)) {
+      const t38 = f32(cached + 0x38), t60 = f32(cached + 0x60);
+      const t68 = f32(cached + 0x68), t74 = f32(cached + 0x74);
+      if (validPinRecord(t38, t60, t68, t74)) {
+        return { addr: cached, t38, t60, t68, t74 };
+      }
     }
     pinRecordCache.delete(name);
   }
+  const missUntil = pinRecordMiss.get(name) || 0;
+  if (Date.now() < missUntil) return null;
   const buf = Buffer.from(a.buffer, a.byteOffset, a.byteLength);
-  const needle = Buffer.from(name, 'utf8');
   let pos = 0;
   while (true) {
-    const i = buf.indexOf(needle, pos);
+    const i = buf.indexOf(nameBuf, pos);
     if (i < 0) break;
     pos = i + 1;
-    if (i + 0x80 >= a.length || buf[i + name.length] !== 0) continue;
-    if (robotId && u16(i + 0x18) !== robotId) continue;
+    if (i % 4 !== 0 || i + 0x80 >= a.length) continue;
+    if (buf[i + nameBuf.length] !== 0) continue;
+    const id = u16(i + 0x18);
+    if (id === 0 || (robotId && id !== robotId)) continue;
     const t38 = f32(i + 0x38), t60 = f32(i + 0x60);
     const t68 = f32(i + 0x68), t74 = f32(i + 0x74);
-    if (![t38, t60, t68, t74].every(Number.isFinite)) continue;
-    if (t38 < -1 || t38 > 200 || t68 < -1 || t68 > 200 || t74 < -1 || t74 > 200) continue;
+    if (!validPinRecord(t38, t60, t68, t74)) continue;
     pinRecordCache.set(name, i);
+    pinRecordMiss.delete(name);
     return { addr: i, t38, t60, t68, t74 };
   }
+  pinRecordMiss.set(name, Date.now() + 1000);
   return null;
 }
 
-function pinTimerFor(name) {
+function pinTimersFor(name) {
   const seat = roomSeats.find(s => s.name === name);
   const rec = pinRecord(name, seat ? seat.robot_id : 0);
-  if (!rec) return 0;
-  // +0x68 and +0x74 are the two current pin timers in the pair; the active
-  // pinner is whichever record is running.
-  return Math.max(0, rec.t68, rec.t74);
+  return rec ? { t68: Math.max(0, rec.t68), t74: Math.max(0, rec.t74) } : { t68: 0, t74: 0 };
 }
 
 function updatePin(robots, active) {
   if (!active || robots.length < 2) return null;
-  // The game's own timer identifies the pinner; pick the record with the
-  // largest running timer and its nearest opponent.
-  let best = null;
-  const timers = {};
-  for (const r of robots) {
-    const t = pinTimerFor(r.name);
-    if (t <= 0.02) continue;
-    timers[r.name] = +t.toFixed(2);
-    let opp = null, d = Infinity;
-    for (const o of robots) {
-      if (o === r || !o.alliance || !r.alliance || o.alliance === r.alliance) continue;
-      const dd = Math.hypot(r.x - o.x, r.y - o.y);
-      if (dd < d) { d = dd; opp = o; }
+  // Use the closest opposing pair, then pick the pinner from the record
+  // timers. Selecting by the largest cumulative timer keeps a stale pinner
+  // selected after release, so pair first.
+  let pair = null;
+  for (let i = 0; i < robots.length; i++) {
+    for (let j = i + 1; j < robots.length; j++) {
+      const a = robots[i], b = robots[j];
+      if (!a.alliance || !b.alliance || a.alliance === b.alliance) continue;
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (!pair || d < pair.d) pair = { a, b, d };
     }
-    if (opp && (!best || t > best.t)) best = { r, opp, t, d };
   }
-  if (!best) return null;
-  const seconds = best.t;
+  if (!pair) return null;
+  const ta = pinTimersFor(pair.a.name);
+  const tb = pinTimersFor(pair.b.name);
+  const seconds = Math.max(ta.t68, tb.t68);
+  const pending = Math.max(ta.t74, tb.t74);
+  if (seconds <= 0.02 && pending <= 0.02) return null;
+  const pinner = ta.t68 >= tb.t68 ? pair.a : pair.b;
+  const victim = pinner === pair.a ? pair.b : pair.a;
+  const pinnerT = pinner === pair.a ? ta : tb;
   const cd = pinCountdown();
-  const seat = roomSeats.find(s => s.name === best.opp.name);
-  const next = PIN_PERIOD - (seconds % PIN_PERIOD);
-  const raw = {};
-  for (const r of [best.r, best.opp]) {
+  // The ring is visible only while the countdown has not drained out. If the
+  // countdown is unavailable, do not claim the ring is live.
+  const ringActive = cd == null ? false : cd > 0.01;
+  // "active" here means the ring/pin episode is live, not that the robots are
+  // necessarily touching. Foul assessment is contact-gated.
+  const state = cd == null ? 'unknown'
+    : (ringActive ? 'active' : (pending > 0.01 ? 'pending' : 'inactive'));
+  const seat = roomSeats.find(s => s.name === victim.name);
+  const next = PIN_PERIOD - (pinnerT.t68 % PIN_PERIOD);
+  const raw = Object.create(null);
+  for (const r of [pair.a, pair.b]) {
     const rs = roomSeats.find(s => s.name === r.name);
     const rec = pinRecord(r.name, rs ? rs.robot_id : 0);
     if (rec) {
@@ -2358,35 +2392,28 @@ function updatePin(robots, active) {
       };
     }
   }
-  const pending = Math.max(
-    (raw[best.r.name] && raw[best.r.name].t74) || 0,
-    (raw[best.opp.name] && raw[best.opp.name].t74) || 0,
-  );
-  // The ring is visible only while the countdown has not drained out. The
-  // cumulative timer can keep rising after release; that is not a live pin.
-  const ringActive = cd == null ? true : cd > 0.01;
-  // Naming note: "active" here means the ring/pin episode is live, not that
-  // the robots are necessarily touching. Foul assessment is contact-gated.
-  const state = ringActive ? 'active' : (pending > 0.01 ? 'pending' : 'inactive');
   return {
     active: ringActive,
     state,
     // Held pin timer (+0x74): it does not drain on release, so re-pinning
     // resumes from this value and the next interval arrives sooner.
-    pending_seconds: +pending.toFixed(2),
-    seconds: +seconds.toFixed(2),
+    pending_seconds: +pinnerT.t74.toFixed(2),
+    seconds: +pinnerT.t68.toFixed(2),
     countdown: cd == null ? null : +cd.toFixed(2),
     fill: cd == null ? null : +(PIN_PERIOD - cd).toFixed(2),
     // 3 s interval boundary of the cumulative timer. This is NOT a guaranteed
     // foul: the auto-referee only assesses a foul while the robots are in
     // active contact. See the contact-gating note in docs/FOULS.md.
     next_interval_in: +next.toFixed(2),
-    intervals: Math.floor(seconds / PIN_PERIOD),
-    distance: +best.d.toFixed(2),
-    robot: best.opp.name,
+    intervals: Math.floor(pinnerT.t68 / PIN_PERIOD),
+    distance: +pair.d.toFixed(2),
+    robot: victim.name,
     team_id: seat ? seat.robot_id : null,
-    alliance: best.opp.alliance,
-    timers,
+    alliance: victim.alliance,
+    timers: Object.assign(Object.create(null), {
+      [pair.a.name]: +ta.t68.toFixed(2),
+      [pair.b.name]: +tb.t68.toFixed(2),
+    }),
     raw,
   };
 }
@@ -3117,6 +3144,18 @@ setInterval(() => {
   const fuel = readFuel();
   const match = classifyMatch(lastMatchTime, lastCountdown, clockStarted);
   const { phase, substage, countdown } = match;
+  // A new match reuses the process and may move the heap. Reset the cached
+  // log/record addresses and replay the new match's calls from zero.
+  if (phase === 'auto' && lastPinPhase !== 'auto' && lastPinPhase !== 'teleop') {
+    foulSeen = 0;
+    foulLastKey = '';
+    foulAddr = 0;
+    foulNextScan = 0;
+    foulScanFails = 0;
+    pinRecordCache.clear();
+    pinRecordMiss.clear();
+  }
+  lastPinPhase = phase;
   const pin = updatePin(robots, !match.ended && (phase === 'auto' || phase === 'teleop'));
   const me = robots.find(r => r.is_me) || null;
   const hubTime = match.ended ? 0 : (countdown ? null : lastMatchTime);
@@ -3340,7 +3379,6 @@ rl.on('line', (line) => {
       log('dumpat: bad address');
     }
   }
-  else if (cmd.type === 'trace') startTrace(cmd);
   else if (cmd.type === 'traceme') {
     const p = findPose(OPT.username);
     if (p && mem) {

@@ -170,7 +170,7 @@ center-distance calculation.
 ```rust
 pub struct PinState {
     pub active: bool,       // ring/pin episode live
-    pub state: String,      // "active" | "pending" | "inactive"
+    pub state: String,      // "active" | "pending" | "inactive" | "unknown"
     pub seconds: f32,       // cumulative pinner timer
     pub pending_seconds: f32, // held +0x74 timer; survives release
     pub countdown: Option<f32>, // 3 s countdown, drains 1.0/s, stops at 0
@@ -209,11 +209,13 @@ pin.
 
 **Three states:** `state` is `"active"` while the ring/pin episode is live,
 `"pending"` after the ring countdown drains but `pending_seconds` is still
-held, and `"inactive"` when both are zero. `pending_seconds` is the held
-`+0x74` timer; it does not drain on release even though the ring countdown
-does, so a re-pin resumes ahead of zero. Caution: `"active"` means the ring is
-live, not necessarily that the robots are touching; foul assessment remains
-contact-gated.
+held, `"inactive"` when both are zero, and `"unknown"` when the build-specific
+countdown address is unavailable (`active` is then false). `pending_seconds`
+is the held `+0x74` timer; it does not drain on release even though the ring
+countdown does, so a re-pin resumes ahead of zero. When no pair has a nonzero
+timer, `state.pin` is `null` rather than an inactive object. Caution:
+`"active"` means the ring is live, not necessarily that the robots are
+touching; foul assessment remains contact-gated.
 
 Verified substage boundaries (from a full HUD capture):
 

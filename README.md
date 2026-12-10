@@ -66,6 +66,8 @@ different live build unless `RB_ALLOW_BUILD_UPDATE=1`, and it never updates
 | Robot selection | ✅ `--robot <id>` after join (0x07 replay; game default variant, e.g. 2910 V2) |
 | Slot selection | ✅ `--slot <slot>`: redC/red0..redHP, blueC/blue0..blueHP, referee, spectator; occupied/denied slots are logged, not fatal |
 | Chat | ✅ read/write `0x14`; `EngineEvent::Chat`, `Engine::send_chat`, and repeatable `--chat <TEXT>` |
+| Automatic fouls | ✅ wasm referee log; `foul` events + `state.fouls` (G403/G418/G420, robot/team) |
+| Pin ring | ✅ per-robot pin timer + 3 s countdown; active/pending/inactive; foul calls are contact-gated |
 | Rust CLI | ✅ library + demo binary |
 
 ## Quick start (local prototype)

@@ -292,7 +292,10 @@ minor/major.
 
 The live pin ring is a per-robot float in the heap robot record (name `+0x00`,
 robot id `+0x18`, timers `+0x68`/`+0x74`). Every client has the record, so the
-ring is visible to the pinner, victim, and spectators. See `FOULS.md`.
+ring is visible to the pinner, victim, and spectators. The 3 s countdown at
+`0x27094C` is a **build-specific** absolute address (`b654373`); the engine
+checks the build and memory bound and falls back to `countdown: null` rather
+than trusting it on another build. See `FOULS.md`.
 
 ## 2. Wasm memory map
 

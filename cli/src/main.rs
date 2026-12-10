@@ -358,7 +358,7 @@ fn print_state(state: &GameState, username: &str) {
         None => String::new(),
     };
     let pin_s = match &state.pin {
-        Some(p) if p.active => {
+        Some(p) => {
             let cd = p
                 .countdown
                 .map(|c| format!(" cd={c:.1}s"))
