@@ -33,12 +33,13 @@ The entry count is stored 0x80 bytes after the start of the array. The array in
 the captured match was at `0x1F5BB0`, count at `0x1F5C30`; this is heap memory,
 so scan for it rather than hard-coding the address.
 
-Signature for a scan: 16 consecutive 8-byte slots where `time` is a finite
-float in `[-5, 170]`, `(code & 0x01FF00FF)` is small, `(code >>> 16) & 0xFF` is
-`1..3`, `(code >>> 8) & 0xFF` is `0..5`, `code >>> 24 == 1`, and the count at
+Signature for a scan: `count` consecutive 8-byte slots (up to 16) where `time`
+is a finite float in `[-5, 170]`, the low byte is severity `0/1`, byte 1 is
+robot `0..5`, byte 2 is rule `1..3`, and byte 3 is `0x01`. The count at
 `array + 0x80` is the log length. The four counters are cumulative and may
 exceed the 16-slot log; require their sum to be at least the log length, not
-equal to it.
+equal to it. Entries are sorted by clock after reading so a rotated full log
+still parses in chronological order.
 
 ## Team counters
 
@@ -81,9 +82,12 @@ The G418 pair `94.050 -> 91.059` is **2.991 s** apart: the minor is called at
 
 ## Engine representation
 
-`engine/headless.cjs` scans for the event array once per match (and after a
-move), validates the 16 slots plus the four counters, and then reads it every
-state tick.
+`engine/headless.cjs` scans for the event array on start/reset and on a
+rate-limited backoff, validates the `count` slots plus the four counters, and
+then reads it every state tick. New calls are deduplicated by
+`clock:rule:severity:robot`, so a full 16-slot log and multiple calls between
+ticks are handled. On a new match the existing log is baselined rather than
+replayed.
 
 State (`state.fouls`; `null` while the log is unreadable):
 
@@ -116,7 +120,9 @@ foul G418 major red 4414 potat9086 robot=0 clock=91.059
 and adds `fouls=r3/8 b0/0` to the periodic state line.
 
 The log holds at most 16 calls. Once full, the newest call overwrites the
-oldest slot; the engine still emits the newest entry when it changes.
+oldest slot. The engine emits any entry it has not seen before (keyed by
+`clock:rule:severity:robot`), so overwriting and multiple calls between state
+ticks are covered.
 
 ## Pin timer (the ring)
 
@@ -210,9 +216,10 @@ unavailable. When no pair has a nonzero timer, `state.pin` is `null`.
 `pin.seconds`/`raw` may still show a rising cumulative value after release,
 but that is not a live pin and does not produce more calls.
 
-## Three pin states
+## Pin states
 
-The fields support a three-state model:
+The fields support these states (plus `"unknown"` when the countdown is
+unavailable):
 
 - **active** — the ring/pin episode is live. The auto-referee can assess a
   foul only while the robots are also in active contact. The `pinning` stat

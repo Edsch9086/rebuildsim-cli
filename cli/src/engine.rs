@@ -257,7 +257,7 @@ pub struct PinState {
     #[serde(default)]
     pub active: bool,
     /// "active" (ring live), "pending" (ring drained, residual timer held),
-    /// or "inactive".
+    /// "inactive", or "unknown" when the countdown is unavailable.
     #[serde(default)]
     pub state: String,
     /// The game's cumulative pin timer for the pinner.

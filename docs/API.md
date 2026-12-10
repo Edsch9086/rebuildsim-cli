@@ -207,7 +207,7 @@ the `foul` events for actual calls. `pin.active` is false once the countdown
 has drained to 0; `pin.seconds` may still rise after release but is not a live
 pin.
 
-**Three states:** `state` is `"active"` while the ring/pin episode is live,
+**Pin states:** `state` is `"active"` while the ring/pin episode is live,
 `"pending"` after the ring countdown drains but `pending_seconds` is still
 held, `"inactive"` when both are zero, and `"unknown"` when the build-specific
 countdown address is unavailable (`active` is then false). `pending_seconds`

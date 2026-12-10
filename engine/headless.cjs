@@ -2145,8 +2145,8 @@ function readRobots() {
 const FOUL_RULES = { 1: 'G403', 2: 'G418', 3: 'G420' };
 let foulAddr = 0;
 let foulNextScan = 0;
-let foulSeen = 0;
-let foulLastKey = '';
+let foulEmitted = new Set();
+let foulBaseline = false;
 let foulScanFails = 0;
 let lastPinPhase = '';
 
@@ -2219,7 +2219,8 @@ function readFouls() {
   }
   const now = Date.now();
   if (now < foulNextScan) return null;
-  foulNextScan = now + (foulScanFails >= 3 ? 5000 : 1500);
+  // Keep the first-call latency low; a full scan is only a few ms.
+  foulNextScan = now + (foulScanFails >= 10 ? 3000 : 1500);
   const found = scanFouls();
   if (found) {
     foulScanFails = 0;
@@ -2250,28 +2251,35 @@ function emitFoul(e, seq) {
   });
 }
 
+function foulKey(e) {
+  return `${e.clock}:${e.rule}:${e.severity}:${e.robot_index}`;
+}
+
 function emitFouls(fouls, seq) {
   if (!fouls) return;
-  // The log restarts at 0 for a new match; replay anything missed.
-  if (fouls.count < foulSeen) { foulSeen = 0; foulLastKey = ''; }
-  const last = fouls.count ? fouls.events[fouls.count - 1] : null;
-  const lastKey = last
-    ? `${last.clock}:${last.rule}:${last.severity}:${last.robot_index}` : '';
-  if (fouls.count >= 16 && foulSeen >= 16) {
-    // Full log: the newest call overwrites the oldest slot.
-    if (lastKey && lastKey !== foulLastKey) emitFoul(last, seq);
-    foulLastKey = lastKey;
+  // On a new match, baseline whatever the old log still contains instead of
+  // replaying it as calls in the new match.
+  if (foulBaseline) {
+    foulBaseline = false;
+    foulEmitted = new Set(fouls.events.map(foulKey));
     return;
   }
-  while (foulSeen < fouls.count) emitFoul(fouls.events[foulSeen++], seq);
-  foulLastKey = lastKey;
+  // Emit every call not seen before. This also handles a full 16-slot log
+  // where the newest call overwrites the oldest, and multiple calls between
+  // two state ticks.
+  for (const e of fouls.events) {
+    const k = foulKey(e);
+    if (foulEmitted.has(k)) continue;
+    foulEmitted.add(k);
+    emitFoul(e, seq);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // pin timer
 // ---------------------------------------------------------------------------
 // The live ring is the game's per-robot pin timer in the robot record:
-//   name +0x00 (32 bytes), robot id +0x18, timers +0x38/+0x60/+0x68/+0x74.
+//   name +0x00 (24 bytes), robot id +0x18, timers +0x38/+0x60/+0x68/+0x74.
 // The pinner's record carries the running timer and every client has it, so
 // the ring is visible to the pinner, victim, and spectators. Read it instead
 // of guessing from center distance. See docs/FOULS.md.
@@ -2293,7 +2301,7 @@ function validPinRecord(t38, t60, t68, t74) {
 function pinCountdown() {
   if (!mem) return null;
   if (PIN_COUNTDOWN_ADDR + 4 > mem.buffer.byteLength) return null;
-  if (buildHash && buildHash !== PIN_COUNTDOWN_BUILD) return null;
+  if (buildHash !== PIN_COUNTDOWN_BUILD) return null;
   const v = f32(PIN_COUNTDOWN_ADDR);
   if (!Number.isFinite(v) || v < -0.01 || v > PIN_PERIOD + 0.01) return null;
   return v;
@@ -2353,24 +2361,28 @@ function updatePin(robots, active) {
   // Use the closest opposing pair, then pick the pinner from the record
   // timers. Selecting by the largest cumulative timer keeps a stale pinner
   // selected after release, so pair first.
+  // Prefer the closest opposing pair that actually has a timer. A globally
+  // closest pair with zero timers must not hide a slightly farther pin, and
+  // an old pair with a rising cumulative timer must not outrank a new pin
+  // that is closer.
   let pair = null;
   for (let i = 0; i < robots.length; i++) {
     for (let j = i + 1; j < robots.length; j++) {
       const a = robots[i], b = robots[j];
       if (!a.alliance || !b.alliance || a.alliance === b.alliance) continue;
+      const ta = pinTimersFor(a.name);
+      const tb = pinTimersFor(b.name);
+      if (Math.max(ta.t68, tb.t68, ta.t74, tb.t74) <= 0.02) continue;
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (!pair || d < pair.d) pair = { a, b, d };
+      if (!pair || d < pair.d) pair = { a, b, d, ta, tb };
     }
   }
   if (!pair) return null;
-  const ta = pinTimersFor(pair.a.name);
-  const tb = pinTimersFor(pair.b.name);
-  const seconds = Math.max(ta.t68, tb.t68);
-  const pending = Math.max(ta.t74, tb.t74);
-  if (seconds <= 0.02 && pending <= 0.02) return null;
-  const pinner = ta.t68 >= tb.t68 ? pair.a : pair.b;
+  const pinner = pair.ta.t68 >= pair.tb.t68 ? pair.a : pair.b;
   const victim = pinner === pair.a ? pair.b : pair.a;
-  const pinnerT = pinner === pair.a ? ta : tb;
+  const pinnerT = pinner === pair.a ? pair.ta : pair.tb;
+  const seconds = pinnerT.t68;
+  const pending = pinnerT.t74;
   const cd = pinCountdown();
   // The ring is visible only while the countdown has not drained out. If the
   // countdown is unavailable, do not claim the ring is live.
@@ -2411,8 +2423,8 @@ function updatePin(robots, active) {
     team_id: seat ? seat.robot_id : null,
     alliance: victim.alliance,
     timers: Object.assign(Object.create(null), {
-      [pair.a.name]: +ta.t68.toFixed(2),
-      [pair.b.name]: +tb.t68.toFixed(2),
+      [pair.a.name]: +pair.ta.t68.toFixed(2),
+      [pair.b.name]: +pair.tb.t68.toFixed(2),
     }),
     raw,
   };
@@ -3147,8 +3159,7 @@ setInterval(() => {
   // A new match reuses the process and may move the heap. Reset the cached
   // log/record addresses and replay the new match's calls from zero.
   if (phase === 'auto' && lastPinPhase !== 'auto' && lastPinPhase !== 'teleop') {
-    foulSeen = 0;
-    foulLastKey = '';
+    foulBaseline = true;
     foulAddr = 0;
     foulNextScan = 0;
     foulScanFails = 0;
