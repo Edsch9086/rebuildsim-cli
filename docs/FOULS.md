@@ -86,8 +86,9 @@ The G418 pair `94.050 -> 91.059` is **2.991 s** apart: the minor is called at
 rate-limited backoff, validates the `count` slots plus the four counters, and
 then reads it every state tick. New calls are deduplicated by
 `clock:rule:severity:robot`, so a full 16-slot log and multiple calls between
-ticks are handled. On a new match the existing log is baselined rather than
-replayed.
+ticks are handled. Keys are retained across matches, so a new match does not
+re-emit old entries; a mid-match join still replays the calls already in the
+log once.
 
 State (`state.fouls`; `null` while the log is unreadable):
 
@@ -246,6 +247,15 @@ trace, so that timing remains to be confirmed.
   cannot detect a move to a different float that also happens to be in
   `0..3`. A dynamic locator (correlating with the record timers or the foul
   log) is the robust next step.
+- Pair selection prefers a pair whose `+0x74` is currently rising. If no pair
+  is rising, it falls back to the closest timed pair, so a stale closer pair
+  can still win in that fallback.
+- When the seat's robot id is unknown (for example a spectator before the
+  `0x06` roster arrives), records are matched by name plus the layout
+  signature; names are assumed unique.
+- Foul keys are `clock:rule:severity:robot`. A new match that repeats the
+  exact same key as an old emitted call would be suppressed. This is unlikely
+  but possible because the match clock resets each match.
 - Rule attribution above comes from the event `rule` byte. Team attribution
   comes from the panel counters and the robot index; with more than one robot
   per alliance the index -> seat mapping needs one confirming capture.

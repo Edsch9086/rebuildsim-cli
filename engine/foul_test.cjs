@@ -37,8 +37,8 @@ vm.createContext(ctx);
 vm.runInContext(code + '\nthis.__read = readFoulsAt; this.__decode = foulDecode;'
   + 'this.__pin = updatePin; this.__cd = pinCountdown; this.__prec = pinRecord;'
   + 'this.__emitFouls = emitFouls;'
-  + 'this.__resetEmit = () => { foulEmitted = new Set(); foulBaseline = false; };'
-  + 'this.__baseline = () => { foulBaseline = true; };', ctx);
+  + 'this.__resetEmit = () => { foulEmitted = new Set(); };'
+  + 'this.__clearPin = () => { pinRecordCache.clear(); pinRecordMiss.clear(); pinPrev.clear(); };', ctx);
 
 const FOUL_BASE = 0x10000;
 function writeFouls(count, counters) {
@@ -135,11 +135,18 @@ buf.writeFloatLE(0, ENEMY + 0x38);
 buf.writeFloatLE(0, ENEMY + 0x60);
 buf.writeFloatLE(0, ENEMY + 0x68);
 buf.writeFloatLE(1.9, ENEMY + 0x74);
+buf.writeFloatLE(0.0, REC + 0x68);
 buf.writeFloatLE(0.0, REC + 0x74);
 buf.writeFloatLE(0.0, 0x27094C);
+ctx.__clearPin();
+// With both t68 values 0, the record that holds t74 is the pinner in either
+// robot order.
 pin = ctx.__pin(robots, true);
-assert.strictEqual(pin.state, 'inactive', 'victim-only t74 does not set pending');
-assert.strictEqual(pin.pending_seconds, 0, 'pending uses the pinner record');
+assert.strictEqual(pin.state, 'pending', 'held t74 sets pending');
+assert.strictEqual(pin.pending_seconds, 1.9, 'pending uses held t74');
+pin = ctx.__pin([robots[1], robots[0]], true);
+assert.strictEqual(pin.state, 'pending', 'order-independent pending');
+assert.strictEqual(pin.pending_seconds, 1.9, 'order-independent pending value');
 
 // S1: a closer pair with no timer must not hide a farther pinning pair.
 buf.writeFloatLE(0.0, REC + 0x68);
@@ -155,6 +162,7 @@ function writeRecord(addr, name, id, t68, t74) {
 writeRecord(0x22000, 'Far1', 111, 2.0, 1.0);
 writeRecord(0x23000, 'Far2', 222, 2.0, 1.0);
 buf.writeFloatLE(1.0, 0x27094C);
+ctx.__clearPin();
 const robots2 = [
   { name: 'TestBot', alliance: 'red', x: 0, y: 0 },
   { name: 'Enemy', alliance: 'blue', x: 0.1, y: 0 },
@@ -166,6 +174,21 @@ assert(pin, 'farther timer pair found');
 assert.strictEqual(pin.seconds, 2.0, 'farther pair timer');
 assert.strictEqual(pin.robot, 'Far2', 'farther pair victim');
 assert.strictEqual(pin.timers.Far1, 2.0, 'farther pair timers');
+
+// S1b: a closer stale timed pair must not outrank a farther pin whose t74
+// is currently rising.
+buf.writeFloatLE(10.0, REC + 0x68);
+buf.writeFloatLE(4.29, REC + 0x74);
+buf.writeFloatLE(2.5, 0x22000 + 0x68);
+buf.writeFloatLE(0.5, 0x22000 + 0x74);
+buf.writeFloatLE(2.5, 0x23000 + 0x68);
+buf.writeFloatLE(0.5, 0x23000 + 0x74);
+ctx.__pin(robots2, true); // seed pinPrev; the closer stale pair is selected
+buf.writeFloatLE(0.6, 0x22000 + 0x74);
+buf.writeFloatLE(0.6, 0x23000 + 0x74);
+pin = ctx.__pin(robots2, true);
+assert.strictEqual(pin.timers.Far1, 2.5, 'rising pair outranks stale closer pair');
+assert.strictEqual(pin.robot, 'Far2', 'rising pair victim');
 
 // Rotated 16-slot log is sorted chronologically.
 writeFouls(3, { blueMinor: 0, redMinor: 2, blueMajor: 0, redMajor: 1 });
@@ -194,14 +217,18 @@ ctx.__emitFouls({ count: 2, events: [ev(10), ev(9)] }, 1);
 assert.strictEqual(emitted.length, 2, 'initial calls emitted');
 ctx.__emitFouls({ count: 3, events: [ev(10), ev(9), ev(8)] }, 2);
 assert.strictEqual(emitted.length, 3, 'only the new call emitted');
-ctx.__baseline();
-emitted.length = 0;
-ctx.__emitFouls({ count: 1, events: [ev(7)] }, 3);
-assert.strictEqual(emitted.length, 0, 'baseline suppresses the old log');
 ctx.__resetEmit();
 emitted.length = 0;
-ctx.__emitFouls({ count: 1, events: [ev(6)] }, 4);
-assert.strictEqual(emitted.length, 1, 'new call after reset emits');
+ctx.__emitFouls({ count: 1, events: [ev(7)] }, 3);
+assert.strictEqual(emitted.length, 1, 'first call after a fresh reset emits');
+// A full 16-slot log with two new calls between ticks emits both.
+const full = Array.from({ length: 16 }, (_, i) => ev(100 - i, 0));
+ctx.__resetEmit();
+emitted.length = 0;
+ctx.__emitFouls({ count: 16, events: full }, 5);
+assert.strictEqual(emitted.length, 16, 'full log initial emit');
+ctx.__emitFouls({ count: 16, events: [ev(81), ev(80), ...full.slice(0, 14)] }, 6);
+assert.strictEqual(emitted.length, 18, 'two new calls at full capacity emitted');
 
 ctx.buildHash = 'other-build';
 assert.strictEqual(ctx.__cd(), null, 'countdown gated on build');

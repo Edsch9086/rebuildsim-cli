@@ -2146,7 +2146,6 @@ const FOUL_RULES = { 1: 'G403', 2: 'G418', 3: 'G420' };
 let foulAddr = 0;
 let foulNextScan = 0;
 let foulEmitted = new Set();
-let foulBaseline = false;
 let foulScanFails = 0;
 let lastPinPhase = '';
 
@@ -2257,21 +2256,19 @@ function foulKey(e) {
 
 function emitFouls(fouls, seq) {
   if (!fouls) return;
-  // On a new match, baseline whatever the old log still contains instead of
-  // replaying it as calls in the new match.
-  if (foulBaseline) {
-    foulBaseline = false;
-    foulEmitted = new Set(fouls.events.map(foulKey));
-    return;
-  }
-  // Emit every call not seen before. This also handles a full 16-slot log
-  // where the newest call overwrites the oldest, and multiple calls between
-  // two state ticks.
+  // Emit every call not seen before. Keys are retained across matches, so a
+  // new match does not replay the old log, while a mid-match join still
+  // replays the calls already in it. A full 16-slot log that overwrites the
+  // oldest slot, and multiple calls between ticks, are both covered.
   for (const e of fouls.events) {
     const k = foulKey(e);
     if (foulEmitted.has(k)) continue;
     foulEmitted.add(k);
     emitFoul(e, seq);
+  }
+  // Keep the dedup set bounded over a long session.
+  if (foulEmitted.size > 256) {
+    foulEmitted = new Set([...foulEmitted].slice(-128));
   }
 }
 
@@ -2290,6 +2287,7 @@ const PIN_COUNTDOWN_ADDR = 0x27094C;
 const PIN_COUNTDOWN_BUILD = 'b654373';
 const pinRecordCache = new Map();
 const pinRecordMiss = new Map();
+const pinPrev = new Map();
 
 function validPinRecord(t38, t60, t68, t74) {
   return [t38, t60, t68, t74].every(Number.isFinite)
@@ -2361,24 +2359,41 @@ function updatePin(robots, active) {
   // Use the closest opposing pair, then pick the pinner from the record
   // timers. Selecting by the largest cumulative timer keeps a stale pinner
   // selected after release, so pair first.
-  // Prefer the closest opposing pair that actually has a timer. A globally
-  // closest pair with zero timers must not hide a slightly farther pin, and
-  // an old pair with a rising cumulative timer must not outrank a new pin
-  // that is closer.
-  let pair = null;
+  // Prefer a pair whose held +0x74 timer is actually advancing; that is the
+  // live pin. Fall back to the closest opposing pair that has any timer, so a
+  // closer zero-timer pair cannot hide a farther pin. A stale pair whose
+  // +0x74 is held does not outrank a new pin whose +0x74 is rising.
+  const timersByName = new Map();
+  for (const r of robots) timersByName.set(r.name, pinTimersFor(r.name));
+  const advance = (name, t) => {
+    const p = pinPrev.get(name);
+    return p ? Math.max(0, t.t74 - p.t74) : 0;
+  };
+  let best = null;
+  let fallback = null;
   for (let i = 0; i < robots.length; i++) {
     for (let j = i + 1; j < robots.length; j++) {
       const a = robots[i], b = robots[j];
       if (!a.alliance || !b.alliance || a.alliance === b.alliance) continue;
-      const ta = pinTimersFor(a.name);
-      const tb = pinTimersFor(b.name);
+      const ta = timersByName.get(a.name);
+      const tb = timersByName.get(b.name);
       if (Math.max(ta.t68, tb.t68, ta.t74, tb.t74) <= 0.02) continue;
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (!pair || d < pair.d) pair = { a, b, d, ta, tb };
+      const cand = { a, b, d, ta, tb };
+      const adv = advance(a.name, ta) + advance(b.name, tb);
+      if (adv > 0.002) {
+        if (!best || d < best.d) best = cand;
+      } else if (!fallback || d < fallback.d) {
+        fallback = cand;
+      }
     }
   }
+  const pair = best || fallback;
+  for (const [name, t] of timersByName) pinPrev.set(name, t);
   if (!pair) return null;
-  const pinner = pair.ta.t68 >= pair.tb.t68 ? pair.a : pair.b;
+  const aBetter = pair.ta.t68 > pair.tb.t68
+    || (pair.ta.t68 === pair.tb.t68 && pair.ta.t74 >= pair.tb.t74);
+  const pinner = aBetter ? pair.a : pair.b;
   const victim = pinner === pair.a ? pair.b : pair.a;
   const pinnerT = pinner === pair.a ? pair.ta : pair.tb;
   const seconds = pinnerT.t68;
@@ -3157,14 +3172,15 @@ setInterval(() => {
   const match = classifyMatch(lastMatchTime, lastCountdown, clockStarted);
   const { phase, substage, countdown } = match;
   // A new match reuses the process and may move the heap. Reset the cached
-  // log/record addresses and replay the new match's calls from zero.
+  // log/record addresses; emitted foul keys are retained so old calls are not
+  // replayed into the new match.
   if (phase === 'auto' && lastPinPhase !== 'auto' && lastPinPhase !== 'teleop') {
-    foulBaseline = true;
     foulAddr = 0;
     foulNextScan = 0;
     foulScanFails = 0;
     pinRecordCache.clear();
     pinRecordMiss.clear();
+    pinPrev.clear();
   }
   lastPinPhase = phase;
   const pin = updatePin(robots, !match.ended && (phase === 'auto' || phase === 'teleop'));
