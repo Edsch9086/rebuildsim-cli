@@ -119,7 +119,7 @@ OPTIONS:
   --hub-order <red|blue> force the SHIFT 1 inactive hub (tied AUTO / practice)
   --expect-build <H>  fail fast unless the cached build hash matches H
   --no-build-check    skip the live server BUILD comparison
-  --allow-public      test-only: allow a non-PRIVATE room access
+  --allow-public      test-only: allow a non-PRIVATE/FRIENDS room access
   --state-timeout <S> fail (exit 5) if no state arrives for S seconds in a match (default: 5)
   --allow-ws-close    keep running if the room WebSocket closes (default: exit 6)
   --restart-on-exit   rejoin the lobby after a disconnect (join mode only)

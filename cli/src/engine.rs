@@ -39,7 +39,7 @@ pub struct EngineOptions {
     pub hub_order: Option<String>,
     pub expect_build: Option<String>,
     pub no_build_check: bool,
-    /// Test-only: allow a room whose 0x06 access is not PRIVATE.
+    /// Test-only: allow a room whose 0x06 access is not PRIVATE or FRIENDS.
     pub allow_public: bool,
 }
 

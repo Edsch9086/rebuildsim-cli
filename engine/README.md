@@ -59,7 +59,7 @@ Flags:
 --hub-order red|blue  force the SHIFT-1 inactive hub (tied AUTO/testing)
 --expect-build <H>  fail fast (exit 3) unless cache/build.json matches H
 --no-build-check    skip trusted/live checks (build.json asset hashes still checked)
---allow-public      test-only: permit a non-PRIVATE or missing room_join access
+--allow-public      test-only: permit a PUBLIC, missing, or other room_join access
 --asset-dir <DIR>   assets directory (default: engine/cache, or RB_ASSET_DIR)
 --emit-hz <N>       state rate (1..60, default 10)
 --debug             verbose engine logs

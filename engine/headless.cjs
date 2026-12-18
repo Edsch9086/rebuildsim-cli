@@ -2992,7 +2992,10 @@ function onTrack(name, params) {
     seated = p.role === 'driver';
     role = p.role;
     const access = String(p.access || '').toUpperCase();
-    if (!OPT.allowPublic && access !== 'PRIVATE') {
+    // PRIVATE and FRIENDS are both non-public, consented lobbies. Refuse
+    // PUBLIC, missing, or unknown access values unless explicitly overridden.
+    const consentedAccess = access === 'PRIVATE' || access === 'FRIENDS';
+    if (!OPT.allowPublic && !consentedAccess) {
       log('room access is', access || '(missing)', '; refusing a non-private lobby');
       emit({ type: 'error', error: 'public_room', detail: access });
       setTimeout(() => process.exit(2), 100);
