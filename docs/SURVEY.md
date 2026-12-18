@@ -1,7 +1,9 @@
 # REBUILD Simulator — technical survey
 
 Surveyed build: `b654373` (title bar says vb654373), November 2026;
-re-verified December 2026.
+re-verified December 2026. Rechecked against the current pinned build `2fc795a`:
+the wire protocol is unchanged, and absolute BSS/heap wasm addresses shifted
+`+0xc00` (see `PROTOCOL.md`).
 Assets served from `https://rebuildsim.com/`: `index.html`, `guard.js`, `index.js`
 (250 KB Emscripten glue), `index.wasm` (2.45 MB).
 
@@ -544,7 +546,8 @@ room-return path is covered by the timestamped latch and cached-room replay.
 
 ## 12. Verification log
 
-These are the reproducible checks used for the current build (`b654373`).
+These are the reproducible checks used for the surveyed build (`b654373`);
+protocol and memory anchors were rechecked on `2fc795a`.
 
 ### 0x06 seat parser
 

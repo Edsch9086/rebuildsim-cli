@@ -25,7 +25,9 @@ const ctx = {
   u8: () => new Uint8Array(buf.buffer),
   u16: (o) => buf.readUInt16LE(o),
   f32: (o) => buf.readFloatLE(o),
-  buildHash: 'b654373',
+  buildHash: '2fc795a',
+  BUILD_MEM_SHIFT: { 'b654373': 0x0, '06f1ccc': 0x9d0, '2fc795a': 0xc00 },
+  MEM_SHIFT: 0xc00,
   roomSeats: [
     { name: 'TestBot', robot_id: 359 }, { name: 'Enemy', robot_id: 4414 },
     { name: 'Far1', robot_id: 111 }, { name: 'Far2', robot_id: 222 },
@@ -95,7 +97,8 @@ buf.writeFloatLE(10.0, REC + 0x38);
 buf.writeFloatLE(4.0, REC + 0x60);
 buf.writeFloatLE(2.5, REC + 0x68);
 buf.writeFloatLE(1.9, REC + 0x74);
-buf.writeFloatLE(1.0, 0x27094C);
+buf.writeFloatLE(9.0, 0x27094C); // decoy at the old build's address
+buf.writeFloatLE(1.0, 0x27154C);
 
 const robots = [
   { name: 'TestBot', alliance: 'red', x: 0, y: 0 },
@@ -111,7 +114,7 @@ assert.strictEqual(pin.pending_seconds, 1.9, 'pending timer');
 assert.strictEqual(pin.robot, 'Enemy', 'victim selected');
 assert.strictEqual(pin.countdown, 1.0, 'countdown');
 
-buf.writeFloatLE(0.0, 0x27094C);
+buf.writeFloatLE(0.0, 0x27154C);
 pin = ctx.__pin(robots, true);
 assert.strictEqual(pin.state, 'pending', 'pending state when ring drained');
 assert.strictEqual(pin.active, false, 'not active when ring drained');
@@ -121,7 +124,7 @@ pin = ctx.__pin(robots, true);
 assert.strictEqual(pin.state, 'inactive', 'inactive state when no residual');
 
 buf.writeFloatLE(1.9, REC + 0x74);
-buf.writeFloatLE(9.0, 0x27094C);
+buf.writeFloatLE(9.0, 0x27154C);
 assert.strictEqual(ctx.__cd(), null, 'out-of-range countdown rejected');
 pin = ctx.__pin(robots, true);
 assert.strictEqual(pin.state, 'unknown', 'unknown when countdown unavailable');
@@ -137,7 +140,7 @@ buf.writeFloatLE(0, ENEMY + 0x68);
 buf.writeFloatLE(1.9, ENEMY + 0x74);
 buf.writeFloatLE(0.0, REC + 0x68);
 buf.writeFloatLE(0.0, REC + 0x74);
-buf.writeFloatLE(0.0, 0x27094C);
+buf.writeFloatLE(0.0, 0x27154C);
 ctx.__clearPin();
 // With both t68 values 0, the record that holds t74 is the pinner in either
 // robot order.
@@ -161,7 +164,7 @@ function writeRecord(addr, name, id, t68, t74) {
 }
 writeRecord(0x22000, 'Far1', 111, 2.0, 1.0);
 writeRecord(0x23000, 'Far2', 222, 2.0, 1.0);
-buf.writeFloatLE(1.0, 0x27094C);
+buf.writeFloatLE(1.0, 0x27154C);
 ctx.__clearPin();
 const robots2 = [
   { name: 'TestBot', alliance: 'red', x: 0, y: 0 },

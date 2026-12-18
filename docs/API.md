@@ -210,7 +210,9 @@ pin.
 **Pin states:** `state` is `"active"` while the ring/pin episode is live,
 `"pending"` after the ring countdown drains but `pending_seconds` is still
 held, `"inactive"` when both are zero, and `"unknown"` when the build-specific
-countdown address is unavailable (`active` is then false). `pending_seconds`
+countdown address is unavailable (unknown build or out-of-range value; `active`
+is then false). The engine maps `b654373`, `06f1ccc`, and `2fc795a` to their
+countdown addresses. `pending_seconds`
 is the held `+0x74` timer; it does not drain on release even though the ring
 countdown does, so a re-pin resumes ahead of zero. When no pair has a nonzero
 timer, `state.pin` is `null` rather than an inactive object. Caution:
@@ -370,8 +372,8 @@ the first three joiners are red and the next three blue.
 Engine → CLI:
 
 ```json
-{"type":"build","build":"b654373","server_build":"b654373","ok":true}
-{"type":"ready","build":"b654373","binary":false}
+{"type":"build","build":"2fc795a","server_build":"2fc795a","ok":true}
+{"type":"ready","build":"2fc795a","binary":false}
 {"type":"protocol","version":1}
 {"type":"seats","code":"ABCDE","seats":[
   {"seat":0,"name":"MyBot","robot_id":359,"team_flag":0,"alliance":"red",

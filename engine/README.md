@@ -75,8 +75,8 @@ build).
 stdout is JSON lines only:
 
 ```json
-{"type":"build","build":"b654373","server_build":"b654373","ok":true}
-{"type":"ready","build":"b654373","binary":false}
+{"type":"build","build":"2fc795a","server_build":"2fc795a","ok":true}
+{"type":"ready","build":"2fc795a","binary":false}
 {"type":"protocol","version":1}
 {"type":"seats","code":"ABCDE","seats":[
   {"seat":0,"name":"TestBot","team_flag":0,"alliance":"red"}]}

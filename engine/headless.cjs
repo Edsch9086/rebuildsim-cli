@@ -244,6 +244,23 @@ const ASSET_DIR = (assetArg >= 0 ? process.argv[assetArg + 1] : '')
   || process.env.RB_ASSET_DIR || path.join(__dirname, 'cache');
 const BUILD_FILE = path.join(ASSET_DIR, 'build.json');
 
+let buildMeta = null;
+try { buildMeta = JSON.parse(fs.readFileSync(BUILD_FILE, 'utf8')); } catch {}
+const buildHash = buildMeta && buildMeta.build ? buildMeta.build : null;
+// Newer builds add static notice text to the wasm data segment, shifting
+// absolute data/BSS/heap addresses relative to b654373:
+//   06f1ccc: +0x9d0
+//   2fc795a: +0xc00 (static data +0xb70, BSS/heap +0xc00)
+const BUILD_MEM_SHIFT = {
+  'b654373': 0x0,
+  '06f1ccc': 0x9d0,
+  '2fc795a': 0xc00,
+};
+const MEM_SHIFT = buildHash && Object.prototype.hasOwnProperty.call(BUILD_MEM_SHIFT, buildHash)
+  ? BUILD_MEM_SHIFT[buildHash] : 0;
+const PREDICTED_RENDER_BASE = 0x500000 + MEM_SHIFT;
+const PREDICTED_RENDER_END = 0x530000 + MEM_SHIFT;
+
 function getArg(name, def = '') {
   const i = process.argv.indexOf('--' + name);
   if (i < 0) return def;
@@ -1914,7 +1931,9 @@ function findPose(name) {
         && Number.isFinite(heading) && Number.isFinite(turret) && Math.abs(z) < 5
         && inField(x, y) && Math.abs(heading) <= 20 && Math.abs(turret) <= 20 && valid === 1) {
       poseMissUntil.delete(name);
-      return { x, y, z, heading, turret, addr: cached, source: (cached >= 0x500000 && cached < 0x530000) ? 'predicted' : 'acked' };
+      return { x, y, z, heading, turret, addr: cached,
+        source: (cached >= PREDICTED_RENDER_BASE && cached < PREDICTED_RENDER_END)
+          ? 'predicted' : 'acked' };
     }
     }
     poseCache.delete(name);
@@ -1950,7 +1969,8 @@ function findPose(name) {
     return null;
   }
   // The render/model heap region carries a higher-rate predicted copy.
-  const predicted = candidates.filter(c => c.addr >= 0x500000 && c.addr < 0x530000);
+  const predicted = candidates.filter(c => c.addr >= PREDICTED_RENDER_BASE
+    && c.addr < PREDICTED_RENDER_END);
   const chosen = predicted.length
     ? predicted.sort((a, b) => b.addr - a.addr)[0]
     : candidates.sort((a, b) => a.addr - b.addr)[0];
@@ -2025,9 +2045,12 @@ function readRobotCapacity(robotId, robotClass = 0) {
     hits.push(addr);
   }
   // The robot definition array lives in the 0x400000..0x420000 heap region
-  // for this build; other copies can be packet buffers or unrelated data.
-  const ordered = hits.filter(x => x >= 0x400000 && x < 0x420000)
-    .concat(hits.filter(x => x < 0x400000 || x >= 0x420000));
+  // for these builds (shifted by MEM_SHIFT); other copies can be packet
+  // buffers or unrelated data.
+  const defBase = 0x400000 + MEM_SHIFT;
+  const defEnd = 0x420000 + MEM_SHIFT;
+  const ordered = hits.filter(x => x >= defBase && x < defEnd)
+    .concat(hits.filter(x => x < defBase || x >= defEnd));
   const valid = [];
   for (const addr of ordered) {
     const cap = buf.readUInt32LE(addr + 0x34);
@@ -2281,10 +2304,13 @@ function emitFouls(fouls, seq) {
 // the ring is visible to the pinner, victim, and spectators. Read it instead
 // of guessing from center distance. See docs/FOULS.md.
 const PIN_PERIOD = 3.0;
-// Build b654373: the per-pin 3 s countdown that drives the ring. It resets to
-// 3.0 while the pin is active, drains at 1.0/s, and stops at 0 on release.
-const PIN_COUNTDOWN_ADDR = 0x27094C;
-const PIN_COUNTDOWN_BUILD = 'b654373';
+// The per-pin 3 s countdown that drives the ring. It resets to 3.0 while the
+// pin is active, drains at 1.0/s, and stops at 0 on release. Its absolute BSS
+// address is build-specific: 0x27094C in b654373, shifted by MEM_SHIFT in
+// newer builds (0x27154C in 2fc795a). Unknown builds report no countdown.
+const PIN_COUNTDOWN_BASE = 0x27094C;
+const PIN_COUNTDOWN_ADDR = PIN_COUNTDOWN_BASE + MEM_SHIFT;
+const PIN_COUNTDOWN_BUILDS = new Set(Object.keys(BUILD_MEM_SHIFT));
 const pinRecordCache = new Map();
 const pinRecordMiss = new Map();
 const pinPrev = new Map();
@@ -2298,8 +2324,8 @@ function validPinRecord(t38, t60, t68, t74) {
 
 function pinCountdown() {
   if (!mem) return null;
+  if (!buildHash || !PIN_COUNTDOWN_BUILDS.has(buildHash)) return null;
   if (PIN_COUNTDOWN_ADDR + 4 > mem.buffer.byteLength) return null;
-  if (buildHash !== PIN_COUNTDOWN_BUILD) return null;
   const v = f32(PIN_COUNTDOWN_ADDR);
   if (!Number.isFinite(v) || v < -0.01 || v > PIN_PERIOD + 0.01) return null;
   return v;
@@ -2483,9 +2509,6 @@ function emitFuelBinary(fuel, frameSeq) {
   writeFrame(2, frameSeq, payload);
 }
 
-let buildMeta = null;
-try { buildMeta = JSON.parse(fs.readFileSync(BUILD_FILE, 'utf8')); } catch {}
-const buildHash = buildMeta && buildMeta.build ? buildMeta.build : null;
 let trustedBuild = null;
 try {
   trustedBuild = JSON.parse(fs.readFileSync(path.join(__dirname, 'trusted_build.json'), 'utf8'));

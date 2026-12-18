@@ -1,8 +1,14 @@
 # Fouls and pinning (live capture notes)
 
-Build `b654373`, protocol `1`. Everything below was captured from a live
-2-robot match in room `CZ5A5` (red `potat9086` / 4414, blue `DummyBot` / 359,
-one spectator) with 5 Hz memory snapshots plus the full websocket stream.
+Captured on build `b654373`, protocol `1`, and rechecked on the pinned build
+`2fc795a`. Unless noted, values below are from a live 2-robot match in room
+`CZ5A5` (red `potat9086` / 4414, blue `DummyBot` / 359, one spectator) with
+5 Hz memory snapshots plus the full websocket stream.
+
+Build `2fc795a` adds static notice text to the wasm data segment, shifting
+absolute BSS/heap addresses by `+0xc00` relative to `b654373` (static data
+shifts `+0xb70`). The foul-log signature, robot-record offsets, and heap
+scanning are unchanged; only fixed addresses such as the pin countdown move.
 
 Fouls are **not carried in a dedicated socket packet**. The client's wasm
 simulation owns the automatic referee and keeps a per-match foul event log and
@@ -163,9 +169,9 @@ scan for the name and validate `+0x18` against the seat's robot id.
 
 ### Countdown / release behavior
 
-There is also a separate **3 s countdown** (float at `0x27094C` in build
-`b654373`) that drives the visible ring. It was verified with a push / full
-release / re-approach capture:
+There is also a separate **3 s countdown** that drives the visible ring. It is
+at `0x27094C` in build `b654373` and `0x27154C` in build `2fc795a` (`+0xc00`).
+It was verified with a push / full release / re-approach capture:
 
 ```text
 active pin:   3.000 -> 2.967 -> ... -> 0.067, then resets to 3.000 every 3 s
@@ -185,10 +191,18 @@ The engine exposes `state.pin` with `seconds` (the cumulative pinner timer),
 maps. `countdown` and `seconds` are the game values; `next_interval_in`/
 `intervals` are timer estimates, not a promise of a foul.
 
-`0x27094C` is build-specific. The engine checks the pinned build and the
-memory bound before reading it; if either check fails, `countdown`/`fill` are
-`null`, `active` is false, and `state` is `"unknown"`. When no pair has a
-nonzero timer, `state.pin` is `null` rather than an `"inactive"` object.
+The countdown address is build-specific:
+
+| Build | 3 s countdown |
+| --- | --- |
+| `b654373` | `0x27094C` |
+| `06f1ccc` | `0x27131C` (`+0x9d0`) |
+| `2fc795a` | `0x27154C` (`+0xc00`) |
+
+The engine uses this build-to-shift table and checks the memory bound before
+reading the float; on an unknown build it reports `countdown`/`fill` as `null`,
+`active` as false, and `state` as `"unknown"`. When no pair has a nonzero
+timer, `state.pin` is `null` rather than an `"inactive"` object.
 
 ## Foul assessment is contact-gated
 
@@ -200,7 +214,7 @@ retreat at 156.50 (pinner backs from ~1.0 m to ~4.6 m)
 G418 log: 156.976 only; no G418 during retreat or idle
 cumulative +0x68: 5.74 -> 10.67 while retreating/idle
 pinning flag: 1 at 158.40 and stayed 1
-countdown 0x27094C: last reset at 155.90, drained to 0, stopped
+countdown 0x27094C (b654373): last reset at 155.90, drained to 0, stopped
 ```
 
 So a bot can keep the cumulative timer and `pinning` flag up while sitting in
@@ -243,10 +257,10 @@ trace, so that timing remains to be confirmed.
 
 ## Still open
 
-- The countdown address is build-gated and range-checked, but range checking
-  cannot detect a move to a different float that also happens to be in
-  `0..3`. A dynamic locator (correlating with the record timers or the foul
-  log) is the robust next step.
+- The countdown address is gated by a per-build shift table and range-checked,
+  but range checking cannot detect a move to a different float in `0..3` on an
+  unknown build. A dynamic locator (correlating with the record timers or the
+  foul log) is the robust next step.
 - Pair selection prefers a pair whose `+0x74` is currently rising. If no pair
   is rising, it falls back to the closest timed pair, so a stale closer pair
   can still win in that fallback.

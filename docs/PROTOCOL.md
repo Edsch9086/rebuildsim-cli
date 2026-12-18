@@ -1,7 +1,9 @@
 # REBUILD Simulator — observed protocol and memory map
 
-Build `b654373`. All multi-byte values little-endian. This is a working map, not
-an official spec; the server/client may change without notice.
+Build `2fc795a` (protocol and memory observations below were captured on
+`b654373` and rechecked against `2fc795a`). All multi-byte values little-endian.
+This is a working map, not an official spec; the server/client may change
+without notice.
 
 ## 1. WebSocket
 
@@ -19,8 +21,9 @@ type
 ```
 
 The rest is zero padding; the b654373 hello ends in zero bytes, not a trailing
-`04`. The real engine sends this for you; a native client should copy the
-current build hash from the page.
+`04`. Build `2fc795a` keeps the same packet shape and replaces the build-hash
+bytes with its own hash. The real engine sends this for you; a native client
+should copy the current build hash from the page.
 
 ### 1.2 Handshake responses
 
@@ -292,10 +295,12 @@ minor/major.
 
 The live pin ring is a per-robot float in the heap robot record (name `+0x00`,
 robot id `+0x18`, timers `+0x68`/`+0x74`). Every client has the record, so the
-ring is visible to the pinner, victim, and spectators. The 3 s countdown at
-`0x27094C` is a **build-specific** absolute address (`b654373`); the engine
-checks the build and memory bound and falls back to `countdown: null` rather
-than trusting it on another build. See `FOULS.md`.
+ring is visible to the pinner, victim, and spectators. The 3 s countdown is a
+**build-specific** absolute address: `0x27094C` in `b654373` and `0x27154C` in
+`2fc795a` (BSS/heap addresses shift `+0xc00` in `2fc795a` because static notice
+text grew). The engine uses its build-shift table and memory bound and falls
+back to `countdown: null` rather than trusting an unknown build. See
+`FOULS.md`.
 
 ## 2. Wasm memory map
 
@@ -395,9 +400,10 @@ There are many copies (room UI, telemetry, replay, network). Two copies matter:
 - **Predicted/render copy** at `0x512a49` (pose `0x512a64`), same layout and
   `1.0` signature, updates at **~48 Hz**. The engine prefers this copy
   (`pose_source: "predicted"`) and falls back to the acked copy. The predicted
-  copy was observed in `0x500000..0x530000`; this is a fixed-range heuristic,
-  and cache hits verify the name field. If the render region moves, the engine
-  reports `acked` rather than guessing.
+  copy was observed in `0x500000..0x530000` (`0x500c00..0x530c00` in
+  `2fc795a`); this is a fixed-range heuristic shifted by the build's memory
+  shift, and cache hits verify the name field. If the render region moves, the
+  engine reports `acked` rather than guessing.
 
 The earlier "lag" was input sent before the match clock started. The engine
 exposes `me`/`is_me` by username. Alliance comes from the `0x06` seat team flag
@@ -413,7 +419,8 @@ The chassis height is near zero at `+0x43`/`+0x47`.
 ### Robot definitions in the heap
 
 Robot stats are a sorted array of **0x384-byte records** in the
-`0x400000..0x420000` heap region for build `b654373`:
+`0x400000..0x420000` heap region for build `b654373`
+(`0x400c00..0x420c00` in `2fc795a`, `+0xc00`):
 
 ```
 +0x00  u32 robot/team id
@@ -542,7 +549,7 @@ hub/hopper state, and the Rust `Engine` wrapper.
 The page hardcodes the build hash:
 
 ```html
-var BUILD="b654373", Module={locateFile:...}
+var BUILD="2fc795a", Module={locateFile:...}
 ```
 
 and the wasm handshake contains `DUBR` + the same hash. `engine/prepare.mjs`
